@@ -34,7 +34,7 @@ enum Reflow {
         for i in 0..<pdf.pageCount {
             try Task.checkCancellation()
             await progress(i + 1)
-            guard let page = pdf.page(at: i) else { pages.append(old[i]); continue }
+            guard let page = pdf.page(at: i) else { pages.append(old.indices.contains(i) ? old[i] : []); continue }
             let bounds = page.bounds(for: .cropBox)
             var headerBottom = bounds.maxY - 16
             var lines = extracted[i].filter { line in
@@ -53,6 +53,9 @@ enum Reflow {
                 layout(lines: lines.isEmpty ? analysis.text : lines, bounds: bounds,
                        title: paper.title, number: i + 1, analysis: analysis, compounds: compounds,
                        previous: pages.last?.last, headerBottom: headerBottom)
+            }
+            if lines.contains(where: { $0.text.contains("√") }) {
+                analysis.restoreRadicals(in: &blocks, page: page)
             }
             if paper.isExample {
                 // The bundled example has hand-edited text and translations. Keep their exact wording.
@@ -99,6 +102,8 @@ enum Reflow {
         let known = Set(pages.joined().flatMap { item in item.original.matches(of: symbol).map { String($0.output) } })
         for p in pages.indices {
             for i in pages[p].indices where pages[p][i].translatable {
+                pages[p][i].original = pages[p][i].original
+                    .replacing(#/\b([A-Za-z]{2,}) +_(?=[A-Za-z]{2,}\()/#) { String($0.1) + "_" }
                 var text = pages[p][i].original
                 guard text.contains("_{") || text.contains("^{") else { continue }
                 text = text.replacing(#/(\^\{[a-z]+)\}\s+([a-z])\s+_\s+_\{/#) { String($0.1) + "_" + String($0.2) + "}_{" }
@@ -111,6 +116,7 @@ enum Reflow {
                     return known.contains(full) ? full : String(match.output.0)
                 }
                 pages[p][i].original = text.replacing(#/\} +(?=[,.:;)])/#, with: "}")
+                    .replacing(#/\}(?=[a-z]{3,}\b)/#, with: "} ")
                     .replacing(#/\b([A-Z]) +(?=\^\{)/#) { String($0.1) }
                     .replacing(#/([a-z]{3,})\((?=[A-Z][_^]\{)/#) { String($0.1) + " (" }
                     .replacing(#/\)\.(?=[A-Z][a-z])/#, with: "). ")
@@ -170,7 +176,9 @@ enum Reflow {
                        headerBottom: CGFloat? = nil) -> [Paragraph] {
         let filtered = raw.filter { line in
             let t = line.text, y = line.box.midY - bounds.minY
-            if t.lowercased().hasPrefix("arxiv:") && (t.count < 75 || line.box.height > line.box.width) { return false }
+            // A short horizontal arXiv identifier can be the last line of a reference.
+            if t.lowercased().hasPrefix("arxiv:") && (line.box.height > line.box.width ||
+                (number == 1 && y > bounds.height * 0.92)) { return false }
             if number == 1 && y < bounds.height * 0.08 && (y < bounds.height * 0.05 ||
                 t.contains(#/(?i)^(?:proceedings of |\d+(?:st|nd|rd|th) conference)/#)) { return false }
             if (y < bounds.height * 0.085 || y > bounds.height * 0.91) && Int(t) != nil { return false }
@@ -350,7 +358,7 @@ enum Reflow {
                 if i+1 < lines.count, lines[i+1].text == "." { consumed.insert(i+1) }
                 continue
             }
-            guard line.text.contains(#/\(\d+[a-z]?\)\s*$/#),
+            guard let label = line.text.firstMatch(of: #/\((\d+[a-z]?)\)\s*$/#),
                   line.box.width < column * 0.78, line.box.maxX > bounds.minX + column * 0.8 else { continue }
             let y = line.box.midY
             let center = lines.indices.filter {
@@ -363,7 +371,7 @@ enum Reflow {
             guard text.contains(#/[=+−∑∈∥∇∝∼√∫|]/#) || (text.count < 90 && center.count >= 3) else { continue }
             let rect = center.reduce(CGRect.null) { $0.union(lines[$1].box) }
             let crop = CGRect(x: line.box.maxX-column-3, y: rect.minY-3, width: column+6, height: rect.height+4).intersection(bounds)
-            inserts[center[0], default: []].append(Paragraph(original: "公式", role: .formula, box: crop))
+            inserts[center[0], default: []].append(Paragraph(original: "公式", role: .formula, box: crop, equationNumber: String(label.1)))
             consumed.formUnion(center)
         }
 
@@ -396,7 +404,7 @@ enum Reflow {
                 }
                 if let first = authors.first, authors.count >= 2 || first.contains("@") ||
                     first.contains(#/^\p{Lu}\S*\s+\p{Lu}/#) || first.contains(#/^\p{Han}{2,4}$/#) {
-                    inserts[end, default: []].append(Paragraph(original: authors.joined(separator: "\n").replacing("\n,", with: ","), role: .author))
+                    inserts[end, default: []].append(Paragraph(original: authors.joined(separator: "\n").replacing(#/\s+,/#, with: ","), role: .author))
                     consumed.formUnion(end..<(end+authors.count))
                 }
             }
@@ -412,7 +420,10 @@ enum Reflow {
         func flush() {
             guard !run.isEmpty else { return }
             if references {
-                let text = run.map(\.text).joined(separator: " ").replacing(#/- (?=[a-z])/#, with: "")
+                var text = run.map(\.text).joined(separator: " ").replacing(#/- (?=[a-z])/#, with: "")
+                if let end = text.range(of: ": ")?.lowerBound {
+                    text = text[..<end].replacing(#/,(?=\p{Lu})/#, with: ", ") + String(text[end...])
+                }
                 output.append(Paragraph(original: text, role: .reference))
             } else {
                 var parts = [Paragraph]()
@@ -529,7 +540,7 @@ struct PageAnalysis {
         let markers = lines.filter { Reflow.role($0.text) == .caption }
         let needsSpacing = lines.contains { $0.text.contains(fusedWords) }
         let needsStructure = first || lines.isEmpty || needsSpacing || markers.contains { $0.text.lowercased().hasPrefix("table") || $0.text.hasPrefix("表") }
-        guard (needsStructure || !markers.isEmpty), page.rotation == 0 else { return PageAnalysis() }
+        guard (needsStructure || !markers.isEmpty || lines.contains { $0.text.contains("√") }), page.rotation == 0 else { return PageAnalysis() }
         let scale = min(2, 1430 / max(b.width, b.height))
         guard let c = CGContext(data: nil, width: Int(b.width*scale), height: Int(b.height*scale), bitsPerComponent: 8,
                                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return PageAnalysis() }
@@ -588,6 +599,63 @@ struct PageAnalysis {
             }
         }
         return result
+    }
+
+    // PDF text contains √ but the horizontal bar is drawn separately.
+    // Only add parentheses when a printed bar covers a compound expression.
+    func restoreRadicals(in blocks: inout [Paragraph], page: PDFPage) {
+        guard let raster, let pixels = raster.data?.assumingMemoryBound(to: UInt8.self),
+              let raw = page.string as NSString? else { return }
+        let scale = raster.ctm.a
+        for match in (raw as String).matches(of: #/√/#) {
+            let index = NSRange(match.range, in: raw as String).location
+            func glyph(_ i: Int) -> CGRect? {
+                page.selection(for: NSRange(location: i, length: 1))?.bounds(for: page)
+            }
+            guard let root = glyph(index) else { continue }
+            let start = Int((root.maxX - bounds.minX) * scale) + 1
+            let top = max(0, Int((bounds.maxY - root.maxY) * scale))
+            let bottom = min(raster.height, Int((bounds.maxY - root.midY) * scale))
+            guard start > 0, start < raster.width, top < bottom else { continue }
+            var end = start
+            for y in top..<bottom {
+                let row = pixels + y * raster.bytesPerRow
+                var x = start
+                while x < raster.width, row[x] < 220 { x += 1 }
+                end = max(end, x)
+            }
+            let right = bounds.minX + CGFloat(end) / scale
+            guard right - root.maxX > root.width else { continue }
+            var term = ""
+            for i in index+1..<raw.length {
+                let char = raw.substring(with: NSRange(location: i, length: 1))
+                if char.trimmed.isEmpty { continue }
+                guard let box = glyph(i), box.midX < right, box.midX >= root.midX,
+                      abs(box.midY-root.midY) < root.height * 0.65 else { break }
+                term += char
+            }
+            guard term.contains(#/[+−×÷-]/#), !term.hasPrefix("(") else { continue }
+            // Match across PDF runs, retaining the reflowed sub/superscripts.
+            for i in blocks.indices where blocks[i].original.contains("√") {
+                let source = blocks[i].original
+                var found = false
+                for start in source.indices where source[start] == "√" {
+                    let first = source.index(after: start)
+                    var last = first, token = ""
+                    while last < source.endIndex && token.count < term.count {
+                        let ch = source[last]
+                        if !ch.isWhitespace && !"{}_^".contains(ch) { token.append(ch) }
+                        last = source.index(after: last)
+                    }
+                    guard token == term else { continue }
+                    while last < source.endIndex && source[last] == "}" { last = source.index(after: last) }
+                    blocks[i].original.replaceSubrange(first..<last, with: "(" + source[first..<last].replacing(" ", with: "") + ")")
+                    found = true
+                    break
+                }
+                if found { break }
+            }
+        }
     }
 
     func startsLongParagraph(at line: CGRect) -> Bool {

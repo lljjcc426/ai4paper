@@ -361,7 +361,10 @@ final class Workspace {
         saveSoon()
     }
 
-    func prepareArticle(_ paper: Paper, refresh: Bool = false) {
+    enum Rebuild { case keepTranslations, fresh }
+
+    func prepareArticle(_ paper: Paper, rebuild: Rebuild? = nil) {
+        let refresh = rebuild != nil
         let id = paper.id
         guard reader.paperID == id, layouts[id] == nil, translating != id,
               refresh || !reader.layoutReady else { return }
@@ -376,7 +379,7 @@ final class Workspace {
             defer { layouts[id] = nil; layoutProgress[id] = nil }
             do {
                 let pages = try await Task.detached(priority: .userInitiated) {
-                    let result = try await Reflow.build(paper, files: store, reusing: previous) { number in
+                    let result = try await Reflow.build(paper, files: store, reusing: rebuild == .fresh ? [] : previous) { number in
                         await MainActor.run { self.layoutProgress[id] = number }
                     }
                     if let previous, ReflowSummary(previous).translated > ReflowSummary(result).translated {
@@ -387,6 +390,7 @@ final class Workspace {
                 }.value
                 if reader.paperID == id {
                     reader.pages = pages
+                    if rebuild == .fresh { reader.requestTranslation = true }
                     reader.layoutReady = true
                 }
                 updatePaper(id) { $0.reflow = ReflowSummary(pages) }
@@ -418,10 +422,7 @@ final class Workspace {
                     let count = ReflowSummary(pages)
                     translationProgress = only == nil ? "翻译中  \(count.translated) / \(count.total) 段" : "正在翻译选段…"
                     let values = try await batch.translate(using: connection, title: paper.title, pages: pages)
-                    missing += batch.positions.count - values.count
-                    for (index, pos) in batch.positions.enumerated() where values[index] != nil {
-                        pages[pos.page][pos.block].translation = values[index]
-                    }
+                    missing += batch.apply(values, to: &pages)
                     let snapshot = pages, store = files
                     try await Task.detached { try store.saveReflow(snapshot, for: paper.id) }.value
                     if reader.paperID == paper.id { reader.pages = pages }

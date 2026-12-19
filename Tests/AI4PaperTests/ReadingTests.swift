@@ -80,3 +80,32 @@ import Foundation
     #expect(entry.text == "Learning representations")
     #expect(entry.restore("学习表征") == "Ada Doe. 2025b. 学习表征. In CVPR, 2025.")
 }
+
+@Test func translationPreservesTuplesSignsAndCompoundRadicalsAsUnits() {
+    let expression = "Y_{i} = √β̄_{i}F(X_{i}) + √(1−β̄_{i})ϵ"
+    let source = TranslationText(Paragraph(original: "For (X_{i}, Y_{j}), set A^{′} = [A, 1] and b=−D, where D = 10^{5}. Then \(expression)."))
+    #expect(source.literals == ["(X_{i}, Y_{j})", "A^{′} = [A, 1]", "b=−D", "D = 10^{5}", expression])
+    #expect(source.restore("给定 ⟦1⟧，取 ⟦2⟧ 和 ⟦3⟧，其中 ⟦4⟧。于是 ⟦5⟧。")?.contains(expression) == true)
+}
+
+@Test func numericTensorWordsDoNotExcuseMissingOrChangedNumbers() {
+    let input = TranslationText(Paragraph(original: "Fill 2 rows with ones and 3 columns with zeros."))
+    #expect(input.restore("将 2 行填为全 1，将 3 列填为全 0。") != nil)
+    #expect(input.restore("将 2 行填为全 1，将 4 列填为全 0。") == nil)
+    #expect(input.restore("将 2 行填为全 1，将列填为全 0。") == nil)
+    #expect(input.restore("将 2 行填为全 1，将 3 列填为全 1。") == nil)
+}
+
+@Test func repeatedReferencesShareOnlyThisRunsTitleAndKeepLocalNumbers() throws {
+    let entry = "Doe, A.: Learning with light. In: CVPR (2025)"
+    var pages = [[Paragraph(original: "25. " + entry, role: .reference)],
+                 [Paragraph(original: "4. " + entry, role: .reference),
+                  Paragraph(original: "5. " + entry.replacing("2025", with: "2026"), role: .reference)]]
+    let batches = TranslationBatch.plan(pages, limit: 10)
+    #expect(batches.count == 2)
+    let batch = try #require(batches.first)
+    let title = try #require(batch.sources.first?.restore("利用光照学习"))
+    #expect(batch.apply([0: title], to: &pages) == 0)
+    #expect(pages[1][0].translation == "4. Doe, A.: 利用光照学习. In: CVPR (2025)")
+    #expect(pages[1][1].translation == nil)
+}

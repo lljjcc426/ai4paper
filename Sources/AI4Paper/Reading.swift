@@ -176,6 +176,21 @@ struct TranslationBatch {
     struct Position: Equatable { let page: Int; let block: Int }
     var positions = [Position]()
     var sources = [TranslationText]()
+    private var copies = [Int: [(position: Position, prefix: String)]]()
+
+    @discardableResult
+    func apply(_ values: [Int: String], to pages: inout [[Paragraph]]) -> Int {
+        var missing = 0
+        for (key, pos) in positions.enumerated() {
+            let repeats = copies[key] ?? []
+            guard let value = values[key] else { missing += 1 + repeats.count; continue }
+            pages[pos.page][pos.block].translation = value
+            for (other, prefix) in repeats {
+                pages[other.page][other.block].translation = prefix + value.dropFirst(sources[key].prefix.count)
+            }
+        }
+        return missing
+    }
 
     func instruction(title: String, pages: [[Paragraph]]) -> String {
         var context = ["论文标题 " + title]
@@ -231,6 +246,7 @@ struct TranslationBatch {
     static func plan(_ pages: [[Paragraph]], only: Position? = nil, limit: Int = 5100) -> [Self] {
         var result = [Self]()
         var batch = Self()
+        var references = [String: (batch: Int, key: Int)]()
         var size = 0
         for (p, page) in pages.enumerated() {
             for (i, item) in page.enumerated() where item.translatable {
@@ -242,6 +258,18 @@ struct TranslationBatch {
                     result.append(batch)
                     batch = Self()
                     size = 0
+                }
+                // Only compare untranslated entries in this plan. Match the entire
+                // citation except its local number, not just a similar title.
+                if item.role == .reference, !source.prefix.isEmpty {
+                    let citation = item.original.replacing(#/^(?:\[[0-9]+\]|[0-9]+\.)\s+/#, with: "")
+                    if let first = references[citation] {
+                        let copy = (pos, source.prefix)
+                        if first.batch == result.count { batch.copies[first.key, default: []].append(copy) }
+                        else { result[first.batch].copies[first.key, default: []].append(copy) }
+                        continue
+                    }
+                    references[citation] = (result.count, batch.sources.count)
                 }
                 batch.sources.append(source)
                 batch.positions.append(pos)

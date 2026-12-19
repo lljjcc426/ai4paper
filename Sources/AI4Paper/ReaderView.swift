@@ -87,9 +87,14 @@ struct ReaderView: View {
         }
         .alert("重新识别全文排版？", isPresented: $confirmRebuild) {
             Button("取消", role: .cancel) {}
-            Button("重新识别") { w.prepareArticle(paper, refresh: true) }
+            Button("重新识别") { w.prepareArticle(paper, rebuild: .keepTranslations) }
+            if reader.summary.translated > 0 {
+                Button("从原 PDF 重排并重新翻译…") { w.prepareArticle(paper, rebuild: .fresh) }
+            }
         } message: {
-            Text("在本机从 PDF 重新识别。原文相同的段落沿用已有译文，拆分或合并的段落可稍后续译。译文减少时会备份上一版。此操作不使用模型额度。")
+            Text(reader.summary.translated > 0
+                 ? "「重新识别」会沿用相同段落的译文。「重新翻译」会备份上一版，重新生成不含旧译文的排版，再询问是否调用模型。"
+                 : "在本机从原 PDF 重新识别全文，不使用模型额度。")
         }
         .alert("AI 翻译全文？", isPresented: $confirmAll) {
             Button("取消", role: .cancel) {}
@@ -192,6 +197,7 @@ struct ReaderView: View {
             Button { reader.bilingual = false } label: {
                 toolLabel("doc.richtext", "PDF", compact: compact)
             }.help("回到原 PDF 第 \(reader.page) 页")
+            outline(compact: compact)
             Spacer(minLength: 0)
             Menu {
                 if !paper.isExample && !reader.summary.complete {
@@ -244,6 +250,32 @@ struct ReaderView: View {
             Spacer(minLength: 0)
         }
         .buttonStyle(HoverButton()).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func outline(compact: Bool) -> some View {
+        let sections = reader.pages.indices.flatMap { page in
+            reader.pages[page].indices.compactMap { index -> TranslationBatch.Position? in
+                let role = reader.pages[page][index].role
+                guard role == .heading || role == .subheading else { return nil }
+                return .init(page: page, block: index)
+            }
+        }
+        if !sections.isEmpty {
+            Menu {
+                ForEach(sections.indices, id: \.self) { i in
+                    let position = sections[i]
+                    let item = reader.pages[position.page][position.block]
+                    let label = reader.style == .original ? item.original : item.translation ?? item.original
+                    Button((item.role == .subheading ? "　" : "") + label + "　·　\(position.page + 1)") {
+                        reader.page = position.page + 1
+                        reader.paragraphTarget = position.block
+                        reader.jump += 1
+                    }
+                }
+            } label: { toolLabel("list.bullet", "目录", compact: compact) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("跳转到章节")
+        }
     }
 
     private func toolLabel(_ icon: String, _ title: String, compact: Bool = false) -> some View {

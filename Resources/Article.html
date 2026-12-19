@@ -118,7 +118,7 @@ function navigate(a,kind,number){
   // Some papers continue numbering across appendices. Others restart at 1.
   const fallback=document.getElementById(kind+'-0-'+number)
   const elsewhere=!local && !fallback && article.querySelectorAll('[id^="'+kind+'-"][id$="-'+number+'"]')
-  const entry=(local||fallback||(elsewhere.length===1?elsewhere[0]:null))?.closest('.block')
+  const entry=(local||fallback||(elsewhere.length===1?elsewhere[0]:null))?.closest('.block,.media')
   if(!entry)return
   const media=kind==='figure'?entry.previousElementSibling:kind==='table'?entry.nextElementSibling:null
   const target=media?.classList.contains('media')?media:entry
@@ -145,8 +145,12 @@ function addMath(el,part){
   }
   math.append(indices);el.append(math)
 }
+const destinations=new Set()
+function sectionNumber(item){
+  if(item.role==='heading'||item.role==='subheading')return item.original.match(/^((?:[A-Z]|\d{1,2})(?:\.\d+)*)\.?\s/u)?.[1]
+}
 function addText(el,text){
-  const parts=text.split(/(https?:\/\/[^\s，。；）]*[^\s，。；）.,;:]|\[[0-9,，、 –-]+\]|(?:(?<![a-zA-Z])[A-Za-zΑ-ω]\p{M}*)?(?:[_^]\{(?:[^{}]|\{[^{}]*\})+\}){1,2}|(?:\bFig(?:ure)?\.?|\bTable|图|表)\s*S?\d+(?!\d))/gu)
+  const parts=text.split(/(https?:\/\/[^\s，。；）]*[^\s，。；）).,;:]|\[[0-9,，、 –-]+\]|(?:(?<![a-zA-Z])[A-Za-zΑ-ω]\p{M}*)?(?:[_^]\{(?:[^{}]|\{[^{}]*\})+\}){1,2}|(?:\bFig(?:ure)?\.?|\bTable|图|表)\s*S?\d+(?!\d)|(?:\bSec(?:tion)?\.?|\bAppendix|附录)\s*(?:[A-Z]|\d+)(?:\.\d+)*(?![A-Za-z0-9])|(?:第\s*)?(?:\b[A-Z]|\d+)(?:\.\d+)*\s*节|(?:\bEq(?:uation)?\.?|公式|式)\s*[（(]\s*\d+[a-z]?\s*[）)])/gu)
   parts.forEach((part,i)=>{
     if(i%2===0) el.append(document.createTextNode(part))
     else if(part.startsWith('http')){
@@ -161,8 +165,12 @@ function addText(el,text){
       el.append(citations)
     }else if(/[_^]\{/u.test(part))addMath(el,part)
     else{
+      const kind=/^(Table|表)/u.test(part)?'table':/^(Fig|图)/u.test(part)?'figure':/[）)]$/u.test(part)?'equation':'section'
+      const number=part.match(/(?:[A-Z]|\d+[a-z]?)(?:\.\d+)*(?=\s*(?:节|[）)])?$)/u)?.[0]
+      const key=kind==='figure'||kind==='table'?part.match(/S?\d+$/u)[0]:number
+      if(!destinations.has(kind+'-'+key)){el.append(part);return}
       const a=make('a','ref',part);a.href='#'
-      a.onclick=e=>{e.preventDefault();navigate(a,/^(Table|表)/u.test(part)?'table':'figure',part.match(/S?\d+$/u)[0])}
+      a.onclick=e=>{e.preventDefault();navigate(a,kind,key)}
       el.append(a)
     }
   })
@@ -210,8 +218,21 @@ function button(text,action,cb){
   const b=make('button','',text)
   b.dataset.action=action;b.onclick=cb;return b
 }
+function destination(item){
+  if(item.equationNumber)return ['equation',item.equationNumber]
+  if(item.role==='caption'){
+    const n=item.original.match(/[A-Z]?\d+/u)
+    if(n)return [/^(Table|表)/i.test(item.original)?'table':'figure',n[0]]
+  }
+  const section=sectionNumber(item)
+  if(section)return ['section',section]
+}
 function build(data){
-  article.replaceChildren();blocks=[]
+  article.replaceChildren();blocks=[];destinations.clear()
+  for(const item of data.flat()){
+    const dest=destination(item)
+    if(dest)destinations.add(dest.join('-'))
+  }
   let coveredThrough=0,part=0,references=false
   data.forEach((page,p)=>{
     const section=make('section');section.id='page'+p;section.dataset.page=p
@@ -230,6 +251,7 @@ function build(data){
         // A narrow inset table or a short equation should retain its print scale.
         if(role==='table'||role==='formula')el.style.maxWidth=(item.box[1][0]/10)+'em'
         const img=make('img')
+        if(item.equationNumber)img.id='equation-'+part+'-'+item.equationNumber
         img.alt=item.original;img.style.aspectRatio=item.box[1][0]+'/'+item.box[1][1]
         img.onclick=()=>{if(img.src){popup.querySelector('img').src=img.src;popup.showModal()}}
         const tools=make('div','tools')
@@ -247,10 +269,9 @@ function build(data){
         if(citation){
           el.classList.add('reference')
           source.id='reference-'+part+'-'+citation[1]
-        }else if(role==='caption'){
-          const n=item.original.match(/(?:[A-Z]?\d+)/)
-          const kind=/^(Table|表)/i.test(item.original)?'table':'figure'
-          if(n)source.id=kind+'-'+part+'-'+n[0]
+        }else if(role==='caption'||role==='heading'||role==='subheading'){
+          const dest=destination(item)
+          if(dest)source.id=dest[0]+'-'+part+'-'+dest[1]
         }else if(role==='body'&&/^(?:[–•]|\d+\.)\s+/.test(item.original))el.classList.add('list-item')
         textBlock(source,item.original,role);el.append(source)
         const action=button('译','translate',()=>send('translate',pos(el)))

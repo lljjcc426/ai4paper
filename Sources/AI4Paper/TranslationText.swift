@@ -1,4 +1,5 @@
 import Foundation
+import RegexBuilder
 
 /// Leave the author list, venue and identifiers of a recognized reference on
 /// the Mac. Only the title needs translating. Fall back to the whole entry
@@ -30,12 +31,45 @@ struct TranslationText {
         // Keep citations, variables and template identifiers attached to
         // their sentence. The model can reorder whole markers for Chinese.
         var parts = [String]()
-        text = body.replacing(#/\[[0-9]+(?:[\s,–-]+[0-9]+)*\]|\([\p{L}.'’ -]{2,64}, (?:19|20)[0-9][0-9][a-z]?(?:;\s*[\p{L}.'’ -]+, (?:19|20)[0-9][0-9][a-z]?)*\)|(?:[A-Za-zΑ-ω]\p{M}*)?(?:[_^]\{(?:[^{}]|\{[^{}]*\})+\}){1,2}|\{[A-Z0-9_\/]+\}|[a-z]{1,8}_[0-9]{2,}|https?:\/\/[^\s]*[^\s.,;:)]/#) { m in
+        text = body.replacing(Self.literal) { m in
             parts.append(String(m.output))
             return "⟦\(parts.count)⟧"
         }
         literals = parts
     }
+
+    private static let literal: Regex<Substring> = {
+        // Protect the complete mathematical unit. Tokenizing each index on its
+        // own leaves the model free to drop brackets, minus signs and tuple order.
+        let scripts = #/(?:[_^]\{(?:[^{}]|\{[^{}]*\})+\}){1,2}/#
+        let indexed = Regex { #/(?:[A-Za-zΑ-ω]\p{M}*|[0-9]+)?/#; scripts }
+        let tuple = Regex {
+            "("
+            indexed
+            OneOrMore { #/,\s*/#; indexed }
+            ")"
+        }
+        let assignment = Regex {
+            #/\b[A-Za-zΑ-ω]\p{M}*/#
+            Optionally { scripts }
+            #/\s*=\s*/#
+            ChoiceOf {
+                #/\[[A-Za-z0-9]+(?:,\s*[A-Za-z0-9]+)+\]/#
+                #/√[A-Za-zΑ-ωϵ\p{M}0-9_{}^+−×()√-]+(?:\s*[+−×-]\s*[A-Za-zΑ-ωϵ\p{M}0-9_{}^+−×()√-]+)*(?=[,;.])/#
+                #/[−+-]?(?:\d+(?:\.\d+)?|[A-Za-z])(?:\^\{[0-9]+\})?(?!\w)/#
+            }
+        }
+        return ChoiceOf<Substring> {
+            #/\[[0-9]+(?:[\s,–-]+[0-9]+)*\]|\([\p{L}.'’ -]{2,64}, (?:19|20)[0-9][0-9][a-z]?(?:;\s*[\p{L}.'’ -]+, (?:19|20)[0-9][0-9][a-z]?)*\)/#
+            #/\{[A-Z0-9_\/]+\}|[a-z]{1,8}_[0-9]{2,}|https?:\/\/[^\s]*[^\s.,;:)]/#
+            #/\b[A-Za-z]+(?:_[A-Za-z]+)*\(·\)|[Α-ωϵ]\s*∼\s*[A-Z]\([0-9A-Za-z, ]+\)/#
+            #/\b[0-9]+\s*×\s*[0-9]+\b/#
+            assignment
+            tuple
+            Regex { #/\b[A-Za-z](?:,\s*[A-Za-z])*\s*∈\s*(?:[A-Z]|\{[0-9, ]+\})/#; scripts }
+            indexed
+        }.regex.matchingSemantics(.unicodeScalar)
+    }()
 
     // A model name can legitimately stay in Latin script. English prose
     // copied unchanged into the Chinese field still needs translation.
@@ -57,7 +91,18 @@ struct TranslationText {
             let normalized = content.replacing(#/([0-9]),(?=[0-9]{3}(?![0-9]))/#) { String($0.1) }
             return normalized.matches(of: #/[0-9]+(?:\.[0-9]+)*/#).map { String($0.output) }.sorted()
         }
-        guard numbers(text) == numbers(translated) else { return nil }
+        let required = numbers(text)
+        var actual = numbers(translated)
+        // "1 denotes a channel filled with ones" has two numeric values in
+        // Chinese. Each spelled-out tensor constant permits one extra digit.
+        if actual != required {
+            for match in text.matches(of: #/(?i)\b(?:all[ -]|of |with |to )(ones|zeroes|zeros)\b/#) {
+                let digit = match.1.lowercased() == "ones" ? "1" : "0"
+                if actual.count(where: { $0 == digit }) > required.count(where: { $0 == digit }),
+                   let i = actual.firstIndex(of: digit) { actual.remove(at: i) }
+            }
+            guard actual == required else { return nil }
+        }
         return prefix + value + suffix
     }
 }

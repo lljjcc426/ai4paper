@@ -148,9 +148,15 @@ import Testing
     #expect(restored.opened?.reflow?.translated == 1)
     #expect(restored.reader.layoutReady && restored.reader.bilingual && restored.reader.style == .parallel)
     #expect(restored.reader.pages == pages)
-    restored.prepareArticle(paper, refresh: true)
+    restored.prepareArticle(paper, rebuild: .keepTranslations)
     while restored.layoutProgress[paper.id] != nil { try await Task.sleep(for: .milliseconds(20)) }
     #expect(restored.reader.pages[0][0].translation == pages[0][0].translation)
+    restored.prepareArticle(paper, rebuild: .fresh)
+    while restored.layoutProgress[paper.id] != nil { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(restored.reader.summary.translated == 0)
+    #expect(restored.reader.requestTranslation)
+    let backup = try Data(contentsOf: files.url(paper.id, type: "previous.reflow.json"))
+    #expect(try JSONDecoder().decode([[Paragraph]].self, from: backup) == pages)
     #expect(try files.read(paper.id) == old)
 }
 
@@ -209,4 +215,29 @@ import Testing
     let blocks = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 500, height: 800),
                                title: "", number: 4, analysis: analysis)
     #expect(blocks.map(\.role) == [.caption, .table, .tableRow, .body])
+}
+
+@Test func referenceKeepsHorizontalIdentifiersButExcludesMarginStamps() {
+    let lines = [
+        PDFText.Line(text: "arXiv:2411.00000v1", box: CGRect(x: 20, y: 200, width: 12, height: 210)),
+        PDFText.Line(text: "References", box: CGRect(x: 80, y: 520, width: 74, height: 12)),
+        PDFText.Line(text: "1. Li,X.,Doe,B.: A long paper title. arXiv preprint", box: CGRect(x: 80, y: 489, width: 330, height: 11)),
+        PDFText.Line(text: "arXiv:2301.12345 (2023)", box: CGRect(x: 95, y: 476, width: 110, height: 11))
+    ]
+    let blocks = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 500, height: 800),
+                               title: "A study", number: 5)
+    #expect(blocks.map(\.role) == [.heading, .reference])
+    #expect(blocks.last?.original == "1. Li, X., Doe, B.: A long paper title. arXiv preprint arXiv:2301.12345 (2023)")
+}
+
+@Test func numberedEquationRetainsItsAnchor() {
+    let lines = [
+        PDFText.Line(text: "We calculate the intermediate value as follows.", box: CGRect(x: 80, y: 520, width: 330, height: 12)),
+        PDFText.Line(text: "Y = X + 1", box: CGRect(x: 205, y: 489, width: 90, height: 11)),
+        PDFText.Line(text: "(4a)", box: CGRect(x: 385, y: 489, width: 25, height: 11))
+    ]
+    let blocks = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 500, height: 800),
+                               title: "A study", number: 2)
+    #expect(blocks.map(\.role) == [.body, .formula])
+    #expect(blocks.last?.equationNumber == "4a")
 }

@@ -62,6 +62,7 @@ struct Paragraph: Codable, Equatable {
     var role: Role?
     var box: CGRect?
     var endPage: Int?
+    var equationNumber: String?
     var translatable: Bool { box == nil && role != .author && !original.isEmpty }
 }
 
