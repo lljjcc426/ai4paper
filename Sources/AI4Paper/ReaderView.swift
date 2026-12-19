@@ -138,7 +138,11 @@ struct ReaderView: View {
         HStack(spacing: 10) {
             if w.translating != nil {
                 ProgressView().controlSize(.small)
-                Text(w.translationProgress).lineLimit(1)
+                if w.translating == paper.id {
+                    Text(w.translationProgress).lineLimit(1)
+                } else if let title = w.translating.flatMap(w.library.paper)?.title {
+                    Text("正在翻译《" + title + "》").lineLimit(1).truncationMode(.middle).help(title)
+                }
                 Spacer()
                 Button("停止") { w.translationTask?.cancel() }
             } else {
@@ -163,7 +167,7 @@ struct ReaderView: View {
                 Text(q.location).font(.system(size: 12))
                 Text(q.imageBox == nil ? "· \(q.text.count) 字符" : "· 图片").font(.system(size: 12))
             }.foregroundStyle(.secondary).padding(.horizontal, 6)
-                .onDrag { NSItemProvider(object: q.text as NSString) }.help("拖到对话中")
+                .onDrag { w.dragProvider(for: q) }.help("拖到对话中")
             Button { w.addQuote(q) } label: {
                 Label("引用到对话", systemImage: "quote.opening").font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white).padding(.horizontal, 11).frame(height: 29)
@@ -183,46 +187,63 @@ struct BilingualPage: View {
     let reader: ReaderState
     @Environment(Workspace.self) private var w
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 24) {
-                if reader.paragraphs.isEmpty {
-                    ContentUnavailableView("本页没有可提取的文字", systemImage: "doc.viewfinder",
-                                           description: Text("请切回原文查看图片或扫描页。"))
-                }
-                ForEach(Array(reader.paragraphs.enumerated()), id: \.offset) { index, paragraph in
-                    VStack(alignment: .leading, spacing: 11) {
-                        let title = paragraph.original.count < 78 && !paragraph.original.hasSuffix(".")
-                        SelectableParagraph(value: paragraph.original,
-                                            font: NSFont(name: title ? "Georgia-Bold" : "Georgia", size: reader.textSize + (title ? 1 : 0))!,
-                                            translation: false) { select($0) }
-                        if let translation = paragraph.translation {
-                            SelectableParagraph(value: translation, font: .systemFont(ofSize: reader.textSize - 1, weight: title ? .semibold : .regular),
-                                                translation: true) { select($0) }
-                        } else if w.translating == nil {
-                            Button { w.translate(paper: paper, paragraph: index) } label: {
-                                Label("翻译本段", systemImage: "translate").font(.system(size: 12))
-                            }.buttonStyle(.link)
-                        }
-                    }.contextMenu {
-                        Button("引用本段原文") { select(paragraph.original); if let q = w.selection { w.addQuote(q) } }
-                        if !paper.isExample {
-                            Button("重新翻译本段") { w.translate(paper: paper, paragraph: index) }.disabled(w.translating != nil)
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    if reader.paragraphs.contains(where: { PDFText.hasMissingGlyphs($0.original) }) {
+                        Label("本页有符号无法准确提取。可切回原文，框选公式或图表提问。", systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if reader.paragraphs.isEmpty {
+                        ContentUnavailableView("本页没有可提取的文字", systemImage: "doc.viewfinder",
+                                               description: Text("请切回原文查看图片或扫描页。"))
+                    }
+                    ForEach(Array(reader.paragraphs.enumerated()), id: \.offset) { index, paragraph in
+                        VStack(alignment: .leading, spacing: 11) {
+                            let title = paragraph.original.count < 78 && !paragraph.original.hasSuffix(".")
+                            SelectableParagraph(value: paragraph.original,
+                                                font: NSFont(name: title ? "Georgia-Bold" : "Georgia", size: reader.textSize + (title ? 1 : 0))!,
+                                                translation: false) { select($0, index: index) }
+                            if let translation = paragraph.translation {
+                                SelectableParagraph(value: translation, font: .systemFont(ofSize: reader.textSize - 1, weight: title ? .semibold : .regular),
+                                                    translation: true) { select($0, index: index, translated: true) }
+                            } else if w.translating == nil {
+                                Button { w.translate(paper: paper, paragraph: index) } label: {
+                                    Label("翻译本段", systemImage: "translate").font(.system(size: 12))
+                                }.buttonStyle(.link)
+                            }
+                        }.id(index).contextMenu {
+                            Button("引用本段原文") { select(paragraph.original, index: index); if let q = w.selection { w.addQuote(q) } }
+                            if !paper.isExample {
+                                Button("重新翻译本段") { w.translate(paper: paper, paragraph: index) }.disabled(w.translating != nil)
+                            }
                         }
                     }
+                    HStack {
+                        Button("上一页") { reader.go(to: reader.page - 1) }.disabled(reader.page <= 1)
+                        Spacer()
+                        Text("第 \(reader.page) / \(reader.count) 页").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("下一页") { reader.go(to: reader.page + 1) }.disabled(reader.page >= reader.count)
+                    }.buttonStyle(.link).padding(.top, 5)
+                }.frame(maxWidth: 750).padding(.horizontal, 33).padding(.top, 28).padding(.bottom, 78)
+                    .frame(maxWidth: .infinity)
+            }
+            .task(id: reader.paragraphTarget) {
+                if let index = reader.paragraphTarget {
+                    scroll.scrollTo(index, anchor: .center)
+                    reader.paragraphTarget = nil
                 }
-                HStack {
-                    Button("上一页") { reader.go(to: reader.page - 1) }.disabled(reader.page <= 1)
-                    Spacer()
-                    Text("第 \(reader.page) / \(reader.count) 页").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("下一页") { reader.go(to: reader.page + 1) }.disabled(reader.page >= reader.count)
-                }.buttonStyle(.link).padding(.top, 5)
-            }.frame(maxWidth: 750).padding(.horizontal, 33).padding(.top, 28).padding(.bottom, 78)
-                .frame(maxWidth: .infinity)
+            }
         }
     }
-    private func select(_ text: String) {
-        w.selection = Quote(paperID: paper.id, title: paper.title, page: reader.page, endPage: reader.page, text: text)
+    private func select(_ text: String, index: Int, translated: Bool = false) {
+        guard !text.isEmpty else {
+            if w.selection?.paragraph == index { w.selection = nil }
+            return
+        }
+        w.selection = Quote(paperID: paper.id, title: paper.title, page: reader.page, endPage: reader.page,
+                            text: text, paragraph: index, translated: translated)
     }
 }
 

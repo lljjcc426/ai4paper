@@ -8,6 +8,9 @@ bin="$(swift build -c "$config" --show-bin-path)"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin/AI4Paper" "$app/Contents/MacOS/AI4Paper"
 cp Resources/Info.plist "$app/Contents/"
+if [[ "$config" == debug ]]; then
+    plutil -replace CFBundleIdentifier -string com.lljjcc426.AI4Paper.debug "$app/Contents/Info.plist"
+fi
 cp Resources/{Example.pdf,Example.json,AppIcon.icns,Mark.png} "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 echo "$app"

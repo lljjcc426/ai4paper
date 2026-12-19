@@ -32,11 +32,30 @@ import Foundation
     let context = try Prompt.conversation([message], files: Papers())
     #expect(context.contains("第 2 页\nA simple control"))
     #expect(!context.contains("checkerboard"))
+    #expect(message.answerSources.map(\.id) == [source.id])
 }
 
 @Test func streamingFormats() throws {
-    let chat = #"{"choices":[{"delta":{"content":"一"}}]}"#
-    let messages = #"{"type":"content_block_delta","delta":{"type":"text_delta","text":"二"}}"#
-    #expect(try Connection.decodeChunk(chat, claude: false) == "一")
-    #expect(try Connection.decodeChunk(messages, claude: true) == "二")
+    var chat = ModelResponse(claude: false)
+    try chat.consume(#"data: {"choices":[{"delta":{"content":"一"}}]}"#)
+    try chat.consume("data:[DONE]")
+    #expect(try chat.finish() == "一")
+    var messages = ModelResponse(claude: true)
+    try messages.consume(#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"二"}}"#)
+    try messages.consume(#"data: {"type":"message_stop"}"#)
+    #expect(try messages.finish() == "二")
+}
+
+@Test func interruptedReplyIsNotAnAnswer() throws {
+    var reply = ModelResponse(claude: false)
+    try reply.consume(#"data: {"choices":[{"delta":{"content":"尚未完成"}}]}"#)
+    #expect(throws: ReadingError.self) { try reply.finish() }
+}
+
+@Test func compatibleServerMayReturnMultilineJSON() throws {
+    var reply = ModelResponse(claude: false)
+    try reply.consume("{")
+    try reply.consume(#""choices":[{"message":{"content":"分行回复"}}]"#)
+    try reply.consume("}")
+    #expect(try reply.finish() == "分行回复")
 }

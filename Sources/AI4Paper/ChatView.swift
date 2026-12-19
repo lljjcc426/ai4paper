@@ -17,17 +17,14 @@ struct ChatView: View {
             }
             if w.chat.messages.isEmpty { ChatWelcome() }
             else { Transcript().id(w.chat.id) }
-            Composer().frame(maxWidth: 780).padding(.horizontal, 17).padding(.bottom, 17)
+            Composer().id(w.chat.id).frame(maxWidth: 780).padding(.horizontal, 17).padding(.bottom, 17)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.sheet)
-        .onDrop(of: [.fileURL, .plainText], isTargeted: $dropping) { providers in
+        .onDrop(of: [.paperQuote, .fileURL, .plainText], isTargeted: $dropping) { providers in
             if w.dropFiles(providers, attach: true) { return true }
-            guard let item = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return false }
-            item.loadObject(ofClass: NSString.self) { string, _ in
-                if let text = string as? String { Task { @MainActor in w.dropText(text) } }
-            }
-            return true
+            guard let item = providers.first else { return false }
+            return w.dropSelection(item)
         }
         .overlay {
             if dropping {
@@ -120,17 +117,20 @@ struct Transcript: View {
                             }.padding(.leading, 23).frame(maxWidth: .infinity, alignment: .trailing)
                         }
                     }
-                    if w.answering == w.chat.id {
-                        if w.partial.isEmpty {
+                    if let pending = w.reply {
+                        if pending.partial.isEmpty {
                             HStack(spacing: 10) {
                                 Mark(size: 23)
                                 Text("正在阅读…").foregroundStyle(.secondary)
                                 ProgressView().controlSize(.small)
                             }
-                        } else { AssistantMessage(text: w.partial, model: w.library.connection.label, streaming: true) }
+                        } else { AssistantMessage(text: pending.partial, model: pending.model, streaming: true) }
                     } else if w.chat.messages.last?.isAnswer == false {
+                        if let reason = w.replyErrors[w.chat.id] {
+                            Text(reason).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
                         Button { w.send(retry: true) } label: { ActionLabel(text: "重新发送", icon: "arrow.clockwise") }
-                            .buttonStyle(.plain).disabled(w.answering != nil)
+                            .buttonStyle(.plain).disabled(w.attaching)
                     }
                     Color.clear.frame(height: 1).id("end")
                 }.frame(maxWidth: 755, alignment: .leading).padding(.horizontal, 23).padding(.top, 22)
@@ -138,7 +138,7 @@ struct Transcript: View {
             }
             .onAppear { scroll.scrollTo("end") }
             .onChange(of: w.chat.messages.count) { scroll.scrollTo("end") }
-            .onChange(of: w.partial) { scroll.scrollTo("end") }
+            .onChange(of: w.reply?.partial) { scroll.scrollTo("end") }
         }
     }
 }
@@ -306,10 +306,10 @@ struct Composer: View {
                     }.foregroundStyle(.secondary)
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(maxWidth: 175, alignment: .leading)
                 Spacer(minLength: 0)
-                let sending = w.answering != nil
-                let canSend = !w.chat.draft.trimmed.isEmpty || !w.chat.quotes.isEmpty || !w.attachments.isEmpty
+                let sending = w.reply != nil
+                let canSend = !w.attaching && (!w.chat.draft.trimmed.isEmpty || !w.chat.quotes.isEmpty || !w.attachments.isEmpty)
                 Button {
-                    if sending { w.chatTask?.cancel() } else { w.send() }
+                    if sending { w.reply?.task?.cancel() } else { w.send() }
                 } label: {
                     Image(systemName: sending ? "stop.fill" : "arrow.up").font(.system(size: sending ? 12 : 16, weight: .semibold))
                         .foregroundStyle(.white).frame(width: 31, height: 31)
@@ -351,10 +351,9 @@ struct QuestionField: NSViewRepresentable {
         input.isVerticallyResizable = true
         input.autoresizingMask = [.width]
         input.setAccessibilityLabel("输入问题")
-        input.registerForDraggedTypes([.fileURL, .string])
+        input.registerForDraggedTypes([.paperQuote, .fileURL, .string])
         input.onSize = { height = $0 }
         input.onFocus = { focused = $0 }
-        input.focus = focus
         scroll.documentView = input
         return scroll
     }
@@ -408,11 +407,15 @@ struct QuestionField: NSViewRepresentable {
         override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
         override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
             let pb = sender.draggingPasteboard
+            if let id = pb.string(forType: .paperQuote), let quote = workspace?.draggedQuote, quote.id.uuidString == id {
+                workspace?.addQuote(quote)
+                return true
+            }
             if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
                 workspace?.importPDFs(urls, attach: true)
                 return true
             }
-            if let value = pb.string(forType: .string) { workspace?.dropText(value); return true }
+            if let value = pb.string(forType: .string) { workspace?.dropText(value, selection: workspace?.selection); return true }
             return false
         }
     }

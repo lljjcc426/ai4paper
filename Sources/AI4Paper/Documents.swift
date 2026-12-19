@@ -66,7 +66,9 @@ struct Papers {
     // Keep page coordinates in the library. Render a crop only for a preview or an explicit send.
     func image(for quote: Quote, maxEdge: CGFloat = 1800) throws -> Data {
         guard let pdf = PDFDocument(url: url(quote.paperID)), let page = pdf.page(at: quote.page - 1),
-              let box = quote.imageBox, !box.isEmpty else { throw ReadingError("无法读取选区所在的 PDF 页。") }
+              let selection = quote.imageBox, !selection.isEmpty else { throw ReadingError("无法读取选区所在的 PDF 页。") }
+        // PDFView stores the unrotated page rect. PDFPage.draw applies the display box transform.
+        let box = selection.applying(page.transform(for: .cropBox))
         let scale = min(4, maxEdge / max(box.width, box.height))
         let width = max(1, Int(ceil(box.width * scale)))
         let height = max(1, Int(ceil(box.height * scale)))
@@ -122,12 +124,26 @@ enum PDFText {
         var box: CGRect
     }
 
+    private static let repairable = CharacterSet(charactersIn: "ﬀﬁﬂﬃﬄﬅﬆ").union(.controlCharacters)
+    static func hasMissingGlyphs(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0 == "�" || $0.properties.generalCategory == .privateUse || $0.value == 0 }
+    }
+
+    static func normalize(_ string: String) -> String {
+        // Expand typographic ligatures without changing exponents, subscripts or math symbols.
+        let text = string.oneLine
+        guard text.rangeOfCharacter(from: repairable) != nil else { return text }
+        return text.replacing(#/[ﬀ-ﬆ\x00-\x1F]/#) {
+            $0.output.first!.isASCII ? "�" : $0.output.precomposedStringWithCompatibilityMapping
+        }
+    }
+
     static func lines(_ page: PDFPage) -> [Line] {
         let bounds = page.bounds(for: .cropBox)
         let selections = page.selection(for: bounds)?.selectionsByLine() ?? []
         return selections.compactMap { selection in
             let box = selection.bounds(for: page)
-            let text = (selection.string ?? "").precomposedStringWithCompatibilityMapping.oneLine
+            let text = normalize(selection.string ?? "")
             guard !text.isEmpty, box.height > 0, box.height < bounds.height * 0.13 else { return nil }
             if (box.midY < bounds.minY + 48 || box.midY > bounds.maxY - 38), Int(text) != nil { return nil }
             return Line(text: text, box: box)
@@ -135,17 +151,15 @@ enum PDFText {
     }
 
     static func title(_ lines: [Line]) -> String {
-        let candidates = lines.prefix(14).filter { $0.text.count > 5 && $0.box.width > 85 }
-        guard let largest = candidates.map(\.box.height).max() else { return "" }
-        var result = [String]()
-        var previous: Line?
-        for line in candidates {
-            if line.box.height >= largest * 0.87 {
-                if let previous, abs(previous.box.midY - line.box.midY) > largest * 1.8 { break }
-                result.append(line.text)
-                previous = line
-                if result.count == 3 { break }
-            } else if !result.isEmpty { break }
+        let candidates = lines.prefix(14)
+        guard let largest = candidates.filter({ $0.text.count > 5 && $0.box.width > 85 }).map(\.box.height).max(),
+              let start = candidates.firstIndex(where: { $0.box.height >= largest * 0.87 && $0.box.width > 85 }) else { return "" }
+        var result = [lines[start].text]
+        for i in (start + 1)..<min(lines.count, start + 3) {
+            let line = lines[i]
+            guard line.box.height >= largest * 0.87,
+                  abs(lines[i-1].box.midY - line.box.midY) <= largest * 1.8 else { break }
+            result.append(line.text)
         }
         return String(result.joined(separator: " ").prefix(240))
     }

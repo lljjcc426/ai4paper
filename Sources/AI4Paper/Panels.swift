@@ -64,6 +64,7 @@ struct ModelPanel: View {
     @Environment(\.dismiss) private var dismiss
     @LocalState private var connection = Provider.chatGPT.preset
     @LocalState private var key = ""
+    @LocalState private var savedKey = ""
     @LocalState private var status = ""
     @LocalState private var failed = false
     @LocalState private var action: Task<Void, Never>?
@@ -150,7 +151,9 @@ struct ModelPanel: View {
                 Button("保存并使用") {
                     do {
                         try connection.validate()
-                        if connection.provider != .chatGPT { try KeyStore.save(key.trimmed, account: connection.account) }
+                        if connection.provider != .chatGPT && key.trimmed != savedKey {
+                            try KeyStore.save(key.trimmed, account: connection.account)
+                        }
                         w.library.settings[connection.provider.id] = connection
                         w.library.provider = connection.provider
                         w.save()
@@ -179,8 +182,9 @@ struct ModelPanel: View {
     }
     private func readKey() {
         key = ""
+        savedKey = ""
         if connection.provider == .chatGPT { return }
-        do { key = try KeyStore.read(connection.account) }
+        do { key = try KeyStore.read(connection.account); savedKey = key }
         catch { failed = true; status = error.localizedDescription }
     }
     private func checkLogin(launch: Bool = false) {

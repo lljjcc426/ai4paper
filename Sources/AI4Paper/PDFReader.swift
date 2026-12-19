@@ -8,6 +8,7 @@ final class ReaderState {
     var page = 1
     var count = 1
     var bilingual = false
+    var paragraphTarget: Int?
     var clipping = false
     var textSize: CGFloat = 16
     var search = ""
@@ -39,10 +40,10 @@ final class ReaderState {
     }
 
     func find(_ direction: Int = 0) {
-        if direction == 0 {
+        if direction == 0 || !didSearch {
             didSearch = true
             matches = search.trimmed.isEmpty ? [] : (view?.document?.findString(search.trimmed, withOptions: .caseInsensitive) ?? [])
-            match = 0
+            match = direction < 0 ? max(0, matches.count - 1) : 0
         } else if !matches.isEmpty {
             match = (match + direction + matches.count) % matches.count
         }
@@ -51,13 +52,21 @@ final class ReaderState {
     }
 
     func reveal(_ quote: Quote) {
+        if let index = quote.paragraph {
+            bilingual = true
+            paragraphTarget = index
+            return
+        }
         if bilingual { bilingual = false; pending = quote; return }
         guard let view, let document = view.document else { pending = quote; return }
         go(to: quote.page)
         guard let source = document.page(at: quote.page - 1) else { return }
         if let rect = quote.imageBox { view.go(to: rect, on: source); return }
         guard let text = source.string else { return }
-        let range = (text as NSString).range(of: quote.text, options: .caseInsensitive)
+        let excerpt = quote.page == quote.endPage ? quote.text : String(quote.text.prefix(while: { !$0.isNewline }))
+        let words = excerpt.split(whereSeparator: \.isWhitespace).map { NSRegularExpression.escapedPattern(for: String($0)) }
+        let pattern = words.joined(separator: #"\s+"#)
+        let range = (text as NSString).range(of: pattern, options: [.caseInsensitive, .regularExpression])
         if range.location != NSNotFound, let found = source.selection(for: range) {
             view.setCurrentSelection(found, animate: true)
             view.go(to: found)
@@ -69,6 +78,7 @@ final class PaperPDFView: PDFView, NSDraggingSource {
     var followWidth = true
     private var previousWidth: CGFloat = 0
     var addCurrentQuote: (() -> Void)?
+    weak var workspace: Workspace?
 
     override func layout() {
         super.layout()
@@ -106,7 +116,13 @@ final class PaperPDFView: PDFView, NSDraggingSource {
            selection.selectionsByLine().contains(where: { $0.bounds(for: page).contains(convert(point, to: page)) }),
            let drag = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
                                         inMode: .eventTracking, dequeue: false), drag.type == .leftMouseDragged {
-            let item = NSDraggingItem(pasteboardWriter: value as NSString)
+            let payload = NSPasteboardItem()
+            payload.setString(value, forType: .string)
+            if let workspace, let quote = workspace.selection {
+                workspace.draggedQuote = quote
+                payload.setString(quote.id.uuidString, forType: .paperQuote)
+            }
+            let item = NSDraggingItem(pasteboardWriter: payload)
             let label = NSTextField(labelWithString: "  ❝  " + String(value.oneLine.prefix(30)))
             label.font = .systemFont(ofSize: 13, weight: .medium)
             label.sizeToFit()
@@ -134,6 +150,7 @@ struct PDFSurface: NSViewRepresentable {
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 ? NSColor(white: 0.13, alpha: 1) : NSColor(srgbRed: 0.944, green: 0.949, blue: 0.965, alpha: 1)
         }
+        view.workspace = workspace
         view.document = PDFDocument(url: workspace.files.url(paper.id))
         view.addCurrentQuote = { [weak workspace] in
             if let workspace, let quote = workspace.selection { workspace.addQuote(quote) }
@@ -155,6 +172,11 @@ struct PDFSurface: NSViewRepresentable {
         context.coordinator.owner = self
     }
 
+    static func dismantleNSView(_ view: PaperPDFView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
+        if coordinator.owner.reader.view === view { coordinator.owner.reader.view = nil }
+    }
+
     @MainActor final class Coordinator: NSObject {
         var owner: PDFSurface
         init(owner: PDFSurface) { self.owner = owner }
@@ -173,8 +195,8 @@ struct PDFSurface: NSViewRepresentable {
         }
         @objc func selectionChanged(_ note: Notification) {
             let w = owner.workspace
-            guard owner.reader === w.reader else { return }
-            guard let view = note.object as? PaperPDFView, let document = view.document,
+            guard owner.reader === w.reader, let view = note.object as? PaperPDFView, view === owner.reader.view else { return }
+            guard let document = view.document,
                   let selection = view.currentSelection, let text = selection.string?.trimmed, !text.isEmpty,
                   let first = selection.pages.first, let last = selection.pages.last else { w.selection = nil; return }
             w.selection = Quote(paperID: owner.paper.id, title: owner.paper.title, page: document.index(for: first) + 1,
@@ -232,7 +254,7 @@ struct SelectableParagraph: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
             let text = (view.string as NSString).substring(with: view.selectedRange()).trimmed
-            if !text.isEmpty { owner.onSelect(text) }
+            if !text.isEmpty || view.window?.firstResponder === view { owner.onSelect(text) }
         }
     }
 }

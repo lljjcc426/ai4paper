@@ -10,6 +10,16 @@ struct AI4PaperApp: App {
     @LocalState private var workspace = Workspace()
     #endif
 
+    init() {
+        // A second copy in another directory must not overwrite the running app’s library.
+        if let id = Bundle.main.bundleIdentifier,
+           let other = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }) {
+            other.activate()
+            exit(EXIT_SUCCESS)
+        }
+    }
+
     var body: some Scene {
         Window("AI4Paper", id: "workspace") {
             RootView()
@@ -162,7 +172,7 @@ struct RootView: View {
                     HStack(spacing: 0) {
                         ChatView().frame(width: chatWidth)
                         Color.hairline.frame(width: 1)
-                        ReaderView(paper: paper, reader: w.reader).id(paper.id)
+                        ReaderView(paper: paper, reader: w.reader).id(ObjectIdentifier(w.reader))
                     }
                     .overlay(alignment: .leading) {
                         Rectangle().fill(Color.clear).frame(width: 7).contentShape(Rectangle())
@@ -229,10 +239,6 @@ extension Workspace {
         return true
     }
 
-    func dropText(_ value: String) {
-        if let quote = selection, quote.text.oneLine == value.oneLine { addQuote(quote) }
-        else { chat.draft += value; focusComposer += 1; saveSoon() }
-    }
 }
 
 // Use the property wrapper explicitly. Standalone Swift 6.4 command line tools omit the SwiftUI macro plug-in.

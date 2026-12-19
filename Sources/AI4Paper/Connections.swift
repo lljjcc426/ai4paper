@@ -92,36 +92,74 @@ struct Connection: Codable, Equatable {
             let reason = (object?["error"] as? [String: Any])?["message"] as? String ?? String(detail.prefix(250))
             throw ReadingError("\(provider.rawValue) 返回 \(code)。\(reason)")
         }
-        var answer = ""
+        var reply = ModelResponse(claude: claude)
         var lastUpdate = Date.distantPast
         for try await line in stream.lines {
             try Task.checkCancellation()
-            if line == "data: [DONE]" { break }
-            guard line.hasPrefix("data:") || line.hasPrefix("{") else { continue }
-            let chunk = line.hasPrefix("data:") ? String(line.dropFirst(5)) : line
-            let part = try Self.decodeChunk(chunk, claude: claude)
-            answer += part
-            if !part.isEmpty && Date().timeIntervalSince(lastUpdate) > 0.075 {
+            let previous = reply.text.utf8.count
+            try reply.consume(line)
+            if reply.complete { break }
+            if reply.text.utf8.count > previous && Date().timeIntervalSince(lastUpdate) > 0.075 {
                 lastUpdate = Date()
-                await update(answer)
+                await update(reply.text)
             }
         }
-        if answer.trimmed.isEmpty { throw ReadingError("服务没有返回文字。请检查模型是否支持当前接口和流式输出。") }
-        return answer.trimmed
+        return try reply.finish()
+    }
+}
+
+// Some compatible endpoints ignore stream=true and return one JSON document.
+struct ModelResponse {
+    let claude: Bool
+    private(set) var text = ""
+    private(set) var complete = false
+    private var document = ""
+
+    init(claude: Bool) { self.claude = claude }
+
+    mutating func consume(_ line: String) throws {
+        guard line.hasPrefix("data:") else {
+            if !document.isEmpty || line.trimmed.hasPrefix("{") { document += line + "\n" }
+            return
+        }
+        let data = String(line.dropFirst(5)).trimmed
+        if data.isEmpty { return }
+        if data == "[DONE]" { complete = true; return }
+        try decode(data)
     }
 
-    static func decodeChunk(_ chunk: String, claude: Bool) throws -> String {
-        let object = try JSONSerialization.jsonObject(with: Data(chunk.utf8)) as? [String: Any]
+    mutating func finish() throws -> String {
+        if !document.isEmpty {
+            try decode(document)
+            complete = true
+        }
+        if text.trimmed.isEmpty { throw ReadingError("服务没有返回文字。请检查模型是否支持当前接口和流式输出。") }
+        guard complete else { throw ReadingError("连接提前中断，回答不完整。请重新发送。") }
+        return text.trimmed
+    }
+
+    private mutating func decode(_ data: String) throws {
+        let object = try JSONSerialization.jsonObject(with: Data(data.utf8)) as? [String: Any]
         if let error = object?["error"] as? [String: Any], let message = error["message"] as? String {
             throw ReadingError(message)
         }
+        let reason: String?
         if claude {
-            let block = (object?["delta"] as? [String: Any]) ?? (object?["content"] as? [[String: Any]])?.first
-            return block?["text"] as? String ?? ""
+            let delta = object?["delta"] as? [String: Any]
+            let blocks = object?["content"] as? [[String: Any]]
+            text += delta?["text"] as? String ?? blocks?.compactMap { $0["text"] as? String }.joined() ?? ""
+            reason = (delta?["stop_reason"] ?? object?["stop_reason"]) as? String
+            complete = object?["type"] as? String == "message_stop" || reason != nil
+        } else {
+            let choice = (object?["choices"] as? [[String: Any]])?.first
+            let part = (choice?["delta"] ?? choice?["message"]) as? [String: Any]
+            text += part?["content"] as? String ?? ""
+            reason = choice?["finish_reason"] as? String
+            complete = reason != nil || choice?["message"] != nil
         }
-        let choice = (object?["choices"] as? [[String: Any]])?.first
-        let part = (choice?["delta"] ?? choice?["message"]) as? [String: Any]
-        return part?["content"] as? String ?? ""
+        if reason == "length" || reason == "max_tokens" {
+            throw ReadingError("模型已达到输出长度上限。请缩小提问范围或分段翻译。")
+        }
     }
 }
 

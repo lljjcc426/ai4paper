@@ -60,12 +60,13 @@ struct Sidebar: View {
                     if !threads.isEmpty {
                         section("最近对话")
                         ForEach(threads) { item in
-                            row(item.messages.isEmpty ? String(item.draft.prefix(35)).ifEmpty("未发送的引用") : item.title,
-                                icon: w.answering == item.id ? "ellipsis.message" : "bubble.left",
+                            let fallback = item.attachments.first.flatMap(w.library.paper)?.title ?? "未发送的引用"
+                            row(item.name ?? (item.messages.isEmpty ? String(item.draft.prefix(35)).ifEmpty(fallback) : item.title),
+                                icon: w.replies[item.id] != nil ? "ellipsis.message" : "bubble.left",
                                 active: w.chat.id == item.id && w.shelf == nil, small: true) { w.activate(item.id) }
                                 .contextMenu {
                                     Button("重命名") { w.editing = .chat(item) }
-                                    Button("删除对话", role: .destructive) { removing = item }.disabled(w.answering == item.id)
+                                    Button("删除对话", role: .destructive) { removing = item }.disabled(w.replies[item.id] != nil)
                                 }
                         }
                     }

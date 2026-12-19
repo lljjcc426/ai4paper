@@ -20,6 +20,15 @@ enum EditTarget: Identifiable {
 }
 
 @Observable @MainActor
+final class PendingReply {
+    let model: String
+    var partial = ""
+    var task: Task<Void, Never>?
+
+    init(model: String) { self.model = model }
+}
+
+@Observable @MainActor
 final class Workspace {
     let files: Papers
     var library = Library()
@@ -29,6 +38,7 @@ final class Workspace {
     var editing: EditTarget?
     var error: String?
     var importProgress: String?
+    private var imports: [(urls: [URL], folder: UUID?, target: UUID?)] = []
     var loginState: Bool?
     var focusComposer = 0
 
@@ -40,10 +50,12 @@ final class Workspace {
     var opened: Paper? { chat.reader.flatMap(library.paper) }
     var attachments: [Paper] { chat.attachments.compactMap(library.paper) }
     var selection: Quote?
+    var draggedQuote: Quote?
     var reader = ReaderState()
-    var partial = ""
-    var answering: UUID?
-    var chatTask: Task<Void, Never>?
+    private(set) var replies: [UUID: PendingReply] = [:]
+    private(set) var replyErrors: [UUID: String] = [:]
+    var reply: PendingReply? { replies[chat.id] }
+    var attaching: Bool { imports.contains { $0.target == chat.id } }
     var translationTask: Task<Void, Never>?
     var translating: UUID?
     var translationProgress = ""
@@ -65,9 +77,9 @@ final class Workspace {
 
     func saveSoon() {
         saveTask?.cancel()
-        saveTask = Task {
+        saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
-            if !Task.isCancelled { save() }
+            if !Task.isCancelled { self?.save() }
         }
     }
 
@@ -89,9 +101,13 @@ final class Workspace {
         }
     }
 
+    private var keepCurrentChat: Bool {
+        chat.hasContent || attaching
+    }
+
     func newChat() {
         save()
-        if chat.hasContent { library.chats.insert(Conversation(), at: 0) }
+        if keepCurrentChat { library.chats.insert(Conversation(), at: 0) }
         else { chat = Conversation() }
         shelf = nil
         restoreReader()
@@ -101,18 +117,17 @@ final class Workspace {
 
     func activate(_ id: UUID) {
         shelf = nil
-        guard chat.id != id else { return }
+        guard chat.id != id, let i = library.chats.firstIndex(where: { $0.id == id }) else { return }
         save()
-        if !chat.hasContent { library.chats.removeFirst() }
-        if let i = library.chats.firstIndex(where: { $0.id == id }) {
-            let next = library.chats.remove(at: i)
-            library.chats.insert(next, at: 0)
-        }
+        let next = library.chats.remove(at: i)
+        if !keepCurrentChat { library.chats.removeFirst() }
+        library.chats.insert(next, at: 0)
         restoreReader()
         save()
     }
 
     func removeChat(_ id: UUID) {
+        replyErrors[id] = nil
         if chat.id == id { newChat() }
         library.chats.removeAll { $0.id == id }
         save()
@@ -126,7 +141,7 @@ final class Workspace {
                 newChat()
             }
         }
-        if attach && !paper.isExample && !chat.hasContent { chat.attachments.removeAll { $0 == Paper.example.id } }
+        if attach && !paper.isExample && chat.messages.isEmpty && chat.quotes.isEmpty { chat.attachments.removeAll { $0 == Paper.example.id } }
         shelf = nil
         if attach && !chat.attachments.contains(paper.id) { chat.attachments.append(paper.id) }
         if chat.reader != paper.id {
@@ -165,11 +180,50 @@ final class Workspace {
     }
 
     func addQuote(_ quote: Quote) {
-        if !chat.quotes.contains(where: { $0.paperID == quote.paperID && $0.page == quote.page && $0.text == quote.text && $0.imageBox == quote.imageBox }) {
-            chat.quotes.append(quote)
+        let duplicate = chat.quotes.contains {
+            $0.paperID == quote.paperID && $0.page == quote.page && $0.text == quote.text &&
+            $0.imageBox == quote.imageBox && $0.paragraph == quote.paragraph && $0.translated == quote.translated
         }
+        if !duplicate { chat.quotes.append(quote) }
         focusComposer += 1
         saveSoon()
+    }
+
+    // Keep the citation in this process, exposing only plain text to other apps.
+    func dragProvider(for quote: Quote) -> NSItemProvider {
+        draggedQuote = quote
+        let item = NSItemProvider(object: quote.text as NSString)
+        item.registerDataRepresentation(forTypeIdentifier: UTType.paperQuote.identifier, visibility: .ownProcess) { finish in
+            finish(Data(quote.id.uuidString.utf8), nil)
+            return nil
+        }
+        return item
+    }
+
+    func dropSelection(_ item: NSItemProvider) -> Bool {
+        let target = chat.id
+        if item.hasItemConformingToTypeIdentifier(UTType.paperQuote.identifier), let quote = draggedQuote {
+            item.loadDataRepresentation(forTypeIdentifier: UTType.paperQuote.identifier) { data, _ in
+                Task { @MainActor in
+                    if self.chat.id == target && data == Data(quote.id.uuidString.utf8) { self.addQuote(quote) }
+                }
+            }
+            return true
+        }
+        guard item.canLoadObject(ofClass: NSString.self) else { return false }
+        let selected = selection
+        item.loadObject(ofClass: NSString.self) { string, _ in
+            guard let text = string as? String else { return }
+            Task { @MainActor in
+                if self.chat.id == target { self.dropText(text, selection: selected) }
+            }
+        }
+        return true
+    }
+
+    func dropText(_ value: String, selection: Quote?) {
+        if let quote = selection, quote.text.oneLine == value.oneLine { addQuote(quote) }
+        else { chat.draft += value; focusComposer += 1; saveSoon() }
     }
 
     func selectFiles(attach: Bool = true) {
@@ -185,33 +239,54 @@ final class Workspace {
     func importPDFs(_ urls: [URL], attach: Bool) {
         let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
         guard !pdfs.isEmpty else { error = "请拖入 PDF 文件。"; return }
-        guard importProgress == nil else { error = "上一批论文还在导入，请稍候。"; return }
         let folder: UUID?
         if case .folder(let id) = shelf { folder = id } else { folder = nil }
-        let store = files
-        if attach, chat.attachments == [Paper.example.id], !chat.hasContent { newChat() }
-        let destination = chat.id
+        imports.append((pdfs, folder, attach ? chat.id : nil))
+        guard importProgress == nil else { return }
         importProgress = "正在导入…"
         Task {
-            defer { importProgress = nil }
-            var imported = [Paper]()
+            let store = files
             var failures = [String]()
-            for (index, url) in pdfs.enumerated() {
-                importProgress = "正在导入 \(index+1) / \(pdfs.count)　\(url.lastPathComponent)"
-                do {
-                    let paper = try await Task.detached(priority: .userInitiated) {
-                        try store.ingest(url, folder: folder)
-                    }.value
-                    library.papers.append(paper)
-                    imported.append(paper)
-                } catch { failures.append(error.localizedDescription) }
+            // Finder delivers one open event per file. Keep the original conversation for each batch.
+            while let batch = imports.first {
+                var imported = [UUID]()
+                for (index, url) in batch.urls.enumerated() {
+                    importProgress = "正在导入 \(index+1) / \(batch.urls.count)　\(url.lastPathComponent)"
+                    let candidates = library.papers.filter { $0.filename == url.lastPathComponent || store.url($0.id) == url }
+                    do {
+                        let paper = try await Task.detached(priority: .userInitiated) {
+                            if let existing = candidates.first(where: {
+                                FileManager.default.contentsEqual(atPath: url.path, andPath: store.url($0.id).path)
+                            }) { return existing }
+                            return try store.ingest(url, folder: batch.folder)
+                        }.value
+                        if let i = library.papers.firstIndex(where: { $0.id == paper.id }) {
+                            library.papers[i].archived = false
+                            if let folder = batch.folder { library.papers[i].folder = folder }
+                        } else {
+                            library.papers.append(paper)
+                        }
+                        if !imported.contains(paper.id) { imported.append(paper.id) }
+                        save()
+                    } catch { failures.append(error.localizedDescription) }
+                }
+                if let id = batch.target, let i = library.chats.firstIndex(where: { $0.id == id }),
+                   let first = imported.first.flatMap(library.paper) {
+                    var thread = library.chats[i]
+                    if thread.messages.isEmpty && thread.quotes.isEmpty {
+                        thread.attachments.removeAll { $0 == Paper.example.id }
+                    }
+                    thread.attachments += imported.filter { !thread.attachments.contains($0) }
+                    library.chats[i] = thread
+                    if id == chat.id {
+                        show(first)
+                        focusComposer += 1
+                    } else { library.chats[i].reader = first.id }
+                } else if batch.target == nil && batch.folder == nil && shelf != nil { shelf = .all }
+                imports.removeFirst()
+                save()
             }
-            if attach, destination == chat.id, let first = imported.first {
-                chat.attachments += imported.map(\.id)
-                show(first)
-                focusComposer += 1
-            } else if !attach && folder == nil { shelf = .all }
-            save()
+            importProgress = nil
             if !failures.isEmpty { error = failures.joined(separator: "\n") }
         }
     }
@@ -222,7 +297,7 @@ final class Workspace {
     }
 
     func send(retry: Bool = false) {
-        guard answering == nil else { return }
+        guard reply == nil, !attaching, !retry || chat.messages.last?.isAnswer == false else { return }
         if !retry {
             var question = chat.draft.trimmed
             if question.isEmpty && !chat.quotes.isEmpty { question = "请用通俗的中文解释引用的内容。" }
@@ -239,10 +314,11 @@ final class Workspace {
         let messages = chat.messages
         let connection = library.connection
         let store = files
-        answering = id
-        partial = ""
-        chatTask = Task {
-            defer { answering = nil; partial = ""; chatTask = nil }
+        let pending = PendingReply(model: connection.label)
+        replyErrors[id] = nil
+        replies[id] = pending
+        pending.task = Task {
+            defer { replies[id] = nil }
             do {
                 let (prompt, images) = try await Task.detached {
                     let prompt = try Prompt.conversation(messages, files: store)
@@ -252,21 +328,21 @@ final class Workspace {
                 }.value
                 try Task.checkCancellation()
                 let response = try await connection.answer(system: Prompt.chat, prompt: prompt, images: images) { text in
-                    await MainActor.run { self.partial = text }
+                    await MainActor.run { pending.partial = text }
                 }
                 try Task.checkCancellation()
                 if let i = library.chats.firstIndex(where: { $0.id == id }) {
-                    library.chats[i].messages.append(Message(text: response, model: connection.label, papers: messages.last?.papers ?? []))
+                    library.chats[i].messages.append(Message(text: response, model: connection.label, papers: messages.last?.answerSources ?? []))
                     save()
                 }
             } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                if !Task.isCancelled { replyErrors[id] = error.localizedDescription }
             }
         }
     }
 
     func translate(paper: Paper, whole: Bool = false, paragraph: Int? = nil) {
-        guard translating == nil else { return }
+        guard translating == nil, paper.id == reader.paperID, !reader.pages.isEmpty else { return }
         var pages = reader.pages
         let current = reader.page - 1
         let indices = whole ? Array(pages.indices) : [current]
@@ -297,7 +373,8 @@ final class Workspace {
                         try Task.checkCancellation()
                         let values = try Prompt.parseTranslations(response, keys: group.keys.compactMap(Int.init))
                         for (i, text) in values { pages[index][i].translation = text }
-                        try files.save(pages, for: paper.id)
+                        let snapshot = pages, store = files
+                        try await Task.detached { try store.save(snapshot, for: paper.id) }.value
                         if reader.paperID == paper.id { reader.pages = pages }
                     }
                 }
@@ -306,4 +383,12 @@ final class Workspace {
             }
         }
     }
+}
+
+extension UTType {
+    static let paperQuote = UTType(exportedAs: "com.lljjcc426.ai4paper.quote", conformingTo: .data)
+}
+
+extension NSPasteboard.PasteboardType {
+    static let paperQuote = Self(UTType.paperQuote.identifier)
 }
