@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+:root{color-scheme:light dark;--page:#fff;--ink:#121212;--edge:#e2e2e2;--dot:#aaa;--link:#6059e8;--note:#61616c;--width:684px;--size:20px;--leading:1.4}
+@media(prefers-color-scheme:dark){:root{--page:#1e1e1e;--ink:#ededee;--edge:#3a3a3e;--dot:#838387;--link:#aaa5ff;--note:#b7b7bf}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--page);font:var(--size)/var(--leading) 'Times New Roman','PingFang SC',serif;-webkit-font-smoothing:antialiased}
+main{margin:auto;max-width:calc(var(--width) + 190px);min-height:100vh;border-inline:1px solid var(--edge);padding:clamp(40px,7.5vw,95px) 0 18vh}
+article{width:min(calc(100% - 76px),var(--width));margin:auto}
+@media(max-width:875px){main{border:none}}
+@media(max-width:525px){article{width:calc(100% - 46px)}}
+.block{position:relative;overflow-wrap:anywhere;margin:0 0 1.25em}
+.title{font-family:Georgia,'Times New Roman','PingFang SC',serif;font-size:1.5em;font-weight:400;line-height:1.39;letter-spacing:.01em;margin-bottom:1.05em}
+.heading,.subheading{font-weight:700;margin-top:1.65em;margin-bottom:1em;line-height:1.4}
+.heading{font-size:1.18em}
+.caption{font-size:.9em;line-height:1.48;margin-bottom:1.45em}
+.source{white-space:pre-wrap}
+.zh{font-family:'Times New Roman','PingFang SC',serif;font-size:.95em;line-height:calc(var(--leading) + .4);
+    margin-top:.82em;text-decoration:underline dotted var(--dot);text-decoration-thickness:.09em;text-underline-offset:.25em;
+    text-decoration-skip-ink:none;white-space:pre-wrap}
+.title .zh,.heading .zh,.subheading .zh{margin-top:.65em;line-height:1.6;font-weight:400}
+body.original .zh,body.chinese .paired .source{display:none}
+body.chinese .zh{margin-top:0;text-decoration:none}
+summary,button,.tools,summary::marker{font:600 14px -apple-system,sans-serif;cursor:pointer;-webkit-user-select:none}
+details{margin:0 0 28px;font:14px/1.65 -apple-system,sans-serif}
+summary{display:inline-flex;align-items:center;gap:8px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";display:block;width:5px;height:5px;border-top:1.65px solid currentColor;border-right:1.65px solid currentColor;transform:rotate(45deg)}
+details[open] summary::before{transform:rotate(135deg)}
+.names{white-space:pre-line;color:var(--note);padding:10px 0 0 14px;font-weight:400}
+.media{margin:44px auto .8em;position:relative;width:100%;text-align:center}
+.media img{width:100%;display:block;object-fit:contain;cursor:zoom-in;background:#fff}
+.media.figure{width:min(100%,475px)}
+.media.formula{width:95%}
+.tools{position:absolute;right:0;bottom:calc(100% + 7px);display:flex;opacity:0;transition:opacity .12s;border-radius:6px;border:1px solid var(--edge);
+    background:var(--page);overflow:hidden;z-index:1;box-shadow:0 1px 3px #00000008}
+.author + .media{margin-top:28px}
+@media(min-width:790px){
+    .media.figure{margin-top:1.25em}
+    .media.figure .tools{left:calc(100% + 10px);right:auto;top:0;bottom:auto;white-space:nowrap}
+}
+.media:hover .tools,.tools:focus-within,.media:first-of-type .tools{opacity:1}
+button{padding:6px 8px;border:0;background:var(--page);color:var(--ink);font-size:12px;line-height:16px}
+button:hover{color:var(--link);background:color-mix(in srgb,var(--link) 7%,var(--page))}
+button+button{border-left:1px solid var(--edge)}
+.retranslate{opacity:0;position:absolute;right:-30px;top:1px;background:transparent;color:var(--link);padding:3px 4px;width:26px;line-height:17px;font-size:12px}
+.block:hover>.retranslate,.retranslate:focus{opacity:1}
+.glyph{display:block;font-weight:400;color:var(--note);padding:4px 0}
+@media(max-width:525px){.retranslate{right:-22px}}
+[data-action]:disabled{display:none}
+.ref,a{color:var(--link);text-decoration:none}
+a:hover{text-decoration:underline}
+::selection{background:#aba4ff75}
+mark{background:transparent;color:inherit}
+.emphasis mark{background:#ffcc704d}
+.emphasis mark.result{background:#ff83ae66}
+.emphasis mark.result::before{content:'主要结论';display:inline-block;color:var(--note);font:11px -apple-system,sans-serif;background:var(--page);padding:0 3px;transform:translateY(-100%);position:absolute;border:1px solid var(--edge)}
+.empty{margin:2em 0;font:14px -apple-system;color:var(--note)}
+dialog{padding:14px;max-width:95vw;border:none;background:var(--page);border-radius:9px;cursor:zoom-out}
+dialog::backdrop{background:#1119}
+dialog img{display:block;max-width:88vw;max-height:86vh}
+</style>
+</head>
+<body><main><article id="article"></article></main>
+<dialog id="enlarge"><img alt="放大查看原图"></dialog>
+<script>
+const article=document.getElementById('article'), popup=document.getElementById('enlarge')
+const send=(action,options={})=>window.webkit.messageHandlers.reader.postMessage({action,...options})
+const make=(tag,cl,text)=>{const el=document.createElement(tag);if(cl)el.className=cl;if(text!=null)el.textContent=text;return el}
+const pos=el=>({page:Number(el.dataset.page),index:Number(el.dataset.index)})
+let blocks=[], active=null
+const images=new IntersectionObserver(entries=>entries.forEach(entry=>{
+  if(!entry.isIntersecting)return
+  images.unobserve(entry.target)
+  send('image',pos(entry.target))
+}),{rootMargin:'1000px 0px'})
+function missingImage(page,index){
+  const img=document.getElementById('p'+page+'-'+index)?.querySelector('img')
+  img?.replaceWith(button('在原 PDF 中查看','pdf',()=>send('pdf',{page})))
+}
+function setImage(page,index,base64){
+  const img=document.getElementById('p'+page+'-'+index)?.querySelector('img')
+  if(img)img.src='data:image/png;base64,'+base64
+}
+function addText(el,text){
+  const parts=text.split(/(https?:\/\/[^\s，。；）]+|\[[0-9, –-]+\])/gu)
+  parts.forEach((part,i)=>{
+    if(i%2===0) el.append(document.createTextNode(part))
+    else if(part.startsWith('[')) el.append(make('span','ref',part))
+    else {const a=make('a','',part);a.href=part;a.onclick=e=>{e.preventDefault();send('link',{url:part})};el.append(a)}
+  })
+}
+function textBlock(el,text,role){
+  el.replaceChildren()
+  const lead=text.match(/^(?:Abstract\b[.:]?|Keywords?\b[:.]?|Fig(?:ure)?\.?\s*\d+[:.]?|Table\s*\d+[:.]?|摘要[。.:：]?|关键词[:：]?|[图表]\s*\d+[:.：]?)/i)
+  if(lead){el.append(make('b','',lead[0]));text=text.slice(lead[0].length)}
+  // Highlight a matching sentence, leaving the paper and translation strings untouched.
+  const key=role==='body' && text.match(/(?:^|(?<=[.!?。！？])\s*)([^.!?。！？]*(?:our results|we (?:propose|demonstrate|find|show)|outperform|we achieve|我们(?:提出|发现|证明)|结果表明|优于|显著提高)[^!?。！？]*?(?:[。！？]|\.(?=\s|$)|$))/i)
+  if(!key){addText(el,text);return}
+  addText(el,text.slice(0,key.index))
+  const mark=make('mark',/outperform|results|achieve|优于|结果表明|显著提高/i.test(key[0])?'result':'')
+  addText(mark,key[0]);el.append(mark);addText(el,text.slice(key.index+key[0].length))
+}
+function button(text,action,cb){
+  const b=make('button','',text)
+  b.dataset.action=action;b.onclick=cb;return b
+}
+function build(data){
+  article.replaceChildren();blocks=[]
+  let coveredThrough=0
+  data.forEach((page,p)=>{
+    const section=make('section');section.id='page'+p;section.dataset.page=p
+    if(!page.length && coveredThrough<=p){section.className='empty';section.append(button('查看原始 PDF 第 '+(p+1)+' 页','pdf',()=>send('pdf',{page:p})))}
+    page.forEach((item,i)=>{
+      if(item.endPage)coveredThrough=item.endPage
+      const role=item.role||'body', el=make(item.box?'figure':role==='author'?'details':'div','block '+role)
+      el.dataset.page=p;el.dataset.index=i;el.id='p'+p+'-'+i
+      if(item.box){
+        el.className='media '+role
+        const img=make('img')
+        img.alt=item.original;img.style.aspectRatio=item.box[1][0]+'/'+item.box[1][1]
+        img.onclick=()=>{if(img.src){popup.querySelector('img').src=img.src;popup.showModal()}}
+        const tools=make('div','tools')
+        tools.append(button('AI 解释','explain',()=>send('explain',pos(el))),button('问问 AI','quote',()=>send('quote',pos(el))))
+        el.append(img,tools);images.observe(el)
+      }else if(role==='author'){
+        el.append(make('summary','','Author'),make('div','names',item.original))
+      }else{
+        const source=make('div','source')
+        textBlock(source,item.original,role);el.append(source)
+        const action=button('译','translate',()=>send('translate',pos(el)))
+        action.className='retranslate';el.append(action)
+        if(/[\uFFFD\uE000-\uF8FF]/.test(item.original)){
+          const warning=button('部分符号可能缺失，查看原 PDF','pdf',()=>send('pdf',{page:p}))
+          warning.className='glyph';el.append(warning)
+        }
+        blocks.push({p,i,role,el,action})
+      }
+      section.append(el)
+    })
+    article.append(section)
+  })
+}
+function update(data,settings){
+  const center=document.elementFromPoint(innerWidth/2,80)?.closest('.block,.media')
+  const offset=center?.getBoundingClientRect().top
+  if(data&&!blocks.length)build(data)
+  if(data) for(const block of blocks){
+    const {el,p,i,role,action}=block,t=data[p][i].translation
+    const previous=el.querySelector('.zh')
+    if(t && block.last!==t){
+      const translated=previous||make('div','zh');translated.lang='zh-CN';textBlock(translated,t,role)
+      if(!previous)el.insertBefore(translated,action)
+      el.classList.add('paired');block.last=t
+    }
+    action.title=t?'重新翻译本段':'翻译本段'
+    action.setAttribute('aria-label',action.title)
+  }
+  document.body.className=settings.mode+(settings.emphasis?' emphasis':'')
+  for(const {action} of blocks)action.disabled=settings.disabled
+  const vars=document.documentElement.style
+  vars.setProperty('--size',settings.size+'px')
+  vars.setProperty('--width',settings.width+'px')
+  vars.setProperty('--leading',settings.leading)
+  if(center && center.isConnected)scrollBy(0,center.getBoundingClientRect().top-offset)
+  report()
+}
+function jump(p,i){
+  const target=document.getElementById('p'+p+'-'+i)
+  const page=document.getElementById('page'+p)
+  if(target){target.scrollIntoView({block:'center'});target.animate([{background:'#aaa2ff42'},{background:'transparent'}],{duration:1450})}
+  else if(p===0)scrollTo(0,0)
+  else if(page)page.scrollIntoView()
+  report()
+}
+function visiblePage(){
+  const pages=article.children
+  if(scrollY<=0)return 0
+  if(scrollY+innerHeight>=document.documentElement.scrollHeight-2)return pages.length-1
+  // The reading line can fall in a margin or between two blocks. Use the last section above it.
+  const line=Math.min(innerHeight*.3,180)
+  let left=0,right=pages.length
+  while(left+1<right){
+    const mid=(left+right)>>1
+    if(pages[mid].getBoundingClientRect().top<=line)left=mid
+    else right=mid
+  }
+  return left
+}
+function report(){
+  const page=visiblePage()
+  if(page!==active){active=page;send('page',{page})}
+}
+document.addEventListener('scroll',report,{passive:true})
+document.addEventListener('selectionchange',()=>{
+  const s=getSelection(), text=s.toString().trim()
+  if(!text || !s.rangeCount){send('clear');return}
+  const range=s.getRangeAt(0), element=n=>n.nodeType===1?n:n.parentElement
+  const start=element(range.startContainer),end=element(range.endContainer)
+  const block=start.closest('.block');if(!block)return
+  send('selection',{...pos(block),end:+(end.closest('section')?.dataset.page??block.dataset.page),text,translated:!!start.closest('.zh')})
+})
+popup.onclick=()=>popup.close()
+</script></body></html>

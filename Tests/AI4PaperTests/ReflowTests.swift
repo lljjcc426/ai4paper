@@ -1,0 +1,113 @@
+import Foundation
+import Testing
+@testable import AI4Paper
+
+@Test func flowJoinsBrokenWordsAndKeepsOriginalPageRange() {
+    var pages = [
+        [Paragraph(original: "We compare two repre-", role: .body)],
+        [Paragraph(original: "sentations of", role: .body)],
+        [Paragraph(original: "Figure 1. Example", role: .caption),
+         Paragraph(original: "the same image.", role: .body), Paragraph(original: "2 Results", role: .heading)],
+        [Paragraph(original: "an independent section.", role: .body)]
+    ]
+    Reflow.joinContinuations(&pages)
+    #expect(pages[0].first?.original == "We compare two representations of the same image.")
+    #expect(pages[0].first?.endPage == 3)
+    #expect(pages[2].map(\.role) == [.caption, .heading])
+    #expect(pages[3].count == 1)
+}
+
+@Test func tableBesideTextKeepsRowsOutOfTheTranslation() {
+    func line(_ text: String, x: Double, y: Double, width: Double) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: x, y: y, width: width, height: 11))
+    }
+    let lines = [line("Baseline 0.74", x: 365, y: 538, width: 105),
+                 line("Ours 0.84", x: 365, y: 526, width: 105),
+                 line("This section compares the methods on the same set of images.", x: 130, y: 590, width: 350),
+                 line("The results indicate", x: 130, y: 550, width: 210),
+                 line("Table 2: Scores", x: 355, y: 550, width: 120),
+                 line("a clear improvement.", x: 130, y: 538, width: 210),
+                 line("Reference 0.91", x: 365, y: 514, width: 105)]
+    let blocks = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
+                               title: "A study", number: 3)
+    #expect(blocks.map(\.role) == [.body, .caption, .table, .body])
+    #expect(blocks.last?.original == "The results indicate a clear improvement.")
+    #expect(!blocks.contains { $0.original.contains("0.74") })
+}
+
+@Test func shortLastLineBelongsToTheCaptionAboveATableWithoutGridLines() {
+    func line(_ text: String, y: Double, width: Double) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: 130, y: y, width: width, height: 8))
+    }
+    let lines = [line("Table S1: Comparison of results on the entire", y: 675, width: 346),
+                 line("scene.", y: 664, width: 40),
+                 line("Method Score", y: 638, width: 240),
+                 line("Baseline 16.90", y: 626, width: 240),
+                 line("Ours 17.95", y: 614, width: 240)]
+    let blocks = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
+                               title: "A study", number: 3)
+    #expect(blocks.map(\.role) == [.caption, .table])
+    #expect(blocks.first?.original.hasSuffix("entire scene.") == true)
+}
+
+@Test func translationRunsAcrossPagesAndResumesByBlock() {
+    let pages = [
+        [Paragraph(original: "An experiment", translation: "一项实验", role: .title),
+         Paragraph(original: "A. Author", role: .author), Paragraph(original: "Introduction", role: .heading)],
+        [Paragraph(original: "Diagram", role: .figure, box: CGRect(x: 5, y: 5, width: 20, height: 20)),
+         Paragraph(original: "Figure 1. Example.", role: .caption), Paragraph(original: "Next section", role: .body)]
+    ]
+    let batches = TranslationBatch.plan(pages, limit: 30)
+    #expect(batches.count == 2)
+    #expect(batches.first?.input == ["0": "Introduction", "1": "Figure 1. Example."])
+    #expect(batches.last?.positions == [.init(page: 1, block: 2)])
+    #expect(ReflowSummary(pages).translated == 1)
+    #expect(ReflowSummary(pages).total == 4)
+    let retry = TranslationBatch.plan(pages, only: .init(page: 0, block: 0))
+    #expect(retry.first?.input == ["0": "An experiment"])
+}
+
+@Test func bylineIsCollapsedAndReferencesDoNotBecomeHeadings() {
+    func line(_ text: String, y: Double) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: 100, y: y, width: 300, height: 13))
+    }
+    let lines = [line("A Long Example Title", y: 680), line("Ada Example, Bo Li", y: 645),
+                 line("School of Computing", y: 630), line("author@example.org", y: 615),
+                 line("Abstract", y: 565), line("We demonstrate a useful technique.", y: 542),
+                 line("References", y: 505), line("1. Author, A., Doe, B. Experimental", y: 481),
+                 line("results. Journal of Examples (2026)", y: 467)]
+    let result = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
+                               title: lines[0].text, number: 1)
+    #expect(result.map(\.role) == [.title, .author, .heading, .body, .heading, .body])
+    #expect(result[1].original.contains("author@example.org"))
+    #expect(result.last?.original.contains("Experimental results.") == true)
+}
+
+@MainActor @Test func importedPaperKeepsItsIndexDiagramAndAllEditionsOnRestart() async throws {
+    let files = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-test-\(UUID())"))
+    defer { try? FileManager.default.removeItem(at: files.root) }
+    let paper = try files.ingest(Assets.url("Example.pdf"), folder: nil)
+    let old = try files.read(paper.id)
+    let w = Workspace(files: files)
+    w.library.papers = [paper]
+    w.openEdition(paper, style: .original)
+    w.prepareArticle(paper)
+    while w.layoutProgress[paper.id] != nil { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(w.reader.layoutReady)
+    var pages = w.reader.pages
+    #expect(pages.count == 2)
+    #expect(pages[0].first?.role == .title)
+    #expect(pages[0].first { $0.role == .figure }?.box?.width ?? 0 > 350)
+    #expect(!pages.joined().contains { $0.original.contains("READING NOTES") || $0.original.contains("Same mean") })
+    #expect(ReflowSummary(pages).total == 16)
+    pages[0][0].translation = "平均池化会丢失什么？"
+    try files.saveReflow(pages, for: paper.id)
+    w.openEdition(paper, style: .parallel)
+    w.updatePaper(paper.id) { $0.reflow = ReflowSummary(pages) }
+    let restored = Workspace(files: files)
+    #expect(restored.library.papers.count == 1)
+    #expect(restored.opened?.reflow?.translated == 1)
+    #expect(restored.reader.layoutReady && restored.reader.bilingual && restored.reader.style == .parallel)
+    #expect(restored.reader.pages == pages)
+    #expect(try files.read(paper.id) == old)
+}

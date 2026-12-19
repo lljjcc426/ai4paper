@@ -1,0 +1,413 @@
+import Foundation
+import PDFKit
+import Vision
+
+/// A reading edition is ordered like an article. Page boundaries are retained only for citations.
+enum Reflow {
+    typealias Line = PDFText.Line
+    typealias Role = Paragraph.Role
+
+    static func build(_ paper: Paper, files: Papers, progress: (Int) async -> Void = { _ in }) async throws -> [[Paragraph]] {
+        guard let pdf = PDFDocument(url: files.url(paper.id)) else { throw ReadingError("无法打开原 PDF。") }
+        let old = try files.read(paper.id)
+        var pages = [[Paragraph]]()
+        // Count page occurrences, not individual lines, so repeated labels inside one diagram survive.
+        func margin(_ line: Line, _ bounds: CGRect) -> String? {
+            let y = (line.box.midY - bounds.minY) / bounds.height
+            guard (y < 0.085 || y > 0.865), line.text.count < 80 else { return nil }
+            return line.text.replacing(#/^\d+\s+|\s+\d+$/#, with: "")
+        }
+        var margins = [String: Int]()
+        var extracted = [[Line]]()
+        for i in 0..<pdf.pageCount {
+            try Task.checkCancellation()
+            guard let page = pdf.page(at: i) else { extracted.append([]); continue }
+            let bounds = page.bounds(for: .cropBox)
+            let lines = autoreleasepool { PDFText.lines(page) }
+            extracted.append(lines)
+            for key in Set(lines.compactMap({ margin($0, bounds) })) { margins[key, default: 0] += 1 }
+        }
+        for i in 0..<pdf.pageCount {
+            try Task.checkCancellation()
+            await progress(i + 1)
+            guard let page = pdf.page(at: i) else { pages.append(old[i]); continue }
+            let bounds = page.bounds(for: .cropBox)
+            var lines = extracted[i].filter { line in
+                guard let key = margin(line, bounds) else { return true }
+                return margins[key] == 1 && !line.text.contains(#/^\d+\s*\/\s*\d+$/#)
+            }
+            let analysis = await PageAnalysis.read(page, lines: extracted[i], first: i == 0)
+            for j in lines.indices where lines[j].text.contains(PageAnalysis.fusedWords) {
+                let key = lines[j].text.replacing(" ", with: "")
+                if let repaired = analysis.spacing[key] { lines[j].text = repaired }
+            }
+            var blocks = autoreleasepool {
+                layout(lines: lines.isEmpty ? analysis.text : lines, bounds: bounds,
+                       title: paper.title, number: i + 1, analysis: analysis)
+            }
+            if paper.isExample {
+                // The bundled example has hand-edited text and translations. Keep their exact wording.
+                let visual = blocks.first { $0.role == .figure }
+                blocks = old[i].enumerated().map { index, p in
+                    var item = p
+                    item.role = i == 0 && index == 0 ? .title : role(p.original)
+                    return item
+                }
+                if let visual, let pos = blocks.firstIndex(where: { $0.role == .caption }) {
+                    blocks.insert(visual, at: pos)
+                }
+            } else {
+                let translations = Dictionary(old[i].compactMap { item in
+                    item.translation.map { (item.original.oneLine, $0) }
+                }, uniquingKeysWith: { a, _ in a })
+                for j in blocks.indices where blocks[j].translatable {
+                    blocks[j].translation = translations[blocks[j].original.oneLine]
+                }
+            }
+            pages.append(blocks)
+        }
+        joinContinuations(&pages)
+        return pages
+    }
+
+    static func joinContinuations(_ pages: inout [[Paragraph]]) {
+        for i in pages.indices.dropFirst().reversed() {
+            // A floated figure or table may sit above the continuation of the previous sentence.
+            guard let previous = pages[i-1].last,
+                  let k = pages[i].firstIndex(where: { ![.figure, .table, .caption].contains($0.role) }),
+                  var last = joined(previous, pages[i][k]) else { continue }
+            let first = pages[i][k]
+            last.endPage = first.endPage ?? (i + 1)
+            pages[i-1][pages[i-1].count - 1] = last
+            pages[i].remove(at: k)
+        }
+    }
+
+    private static func joined(_ previous: Paragraph, _ next: Paragraph) -> Paragraph? {
+        guard previous.role == .body, next.role == .body, previous.translation == nil, next.translation == nil,
+              let end = previous.original.last, !".!?。！？:".contains(end),
+              next.original.first?.isLowercase == true else { return nil }
+        var combined = previous
+        if end == "-" { combined.original.removeLast() } else { combined.original += " " }
+        combined.original += next.original
+        return combined
+    }
+
+    static func role(_ text: String) -> Role {
+        if text.firstMatch(of: #/(?i)^(?:fig(?:ure)?\.?|table|图|表)\s*[A-Z]?\d+[a-z]?(?:\s*[:.：]|\s+\|)/#) != nil { return .caption }
+        if text.firstMatch(of: #/(?i)^(?:abstract|introduction|references|conclusions?|acknowledg[e]?ments|bibliography|contents|supplementary material|摘要|引言|参考文献)$/#) != nil { return .heading }
+        if text.count < 110, !text.contains(#/\S\.\s+[A-Z][a-z]+\s/#) || text.count < 60, text.last.map({ !".,;:。；".contains($0) }) == true,
+           let match = text.firstMatch(of: #/^((?:\d+|[A-Z])(?:\.\d+)*)\.?\s+[A-Z\p{Han}]/#) {
+            return match.1.contains(".") ? .subheading : .heading
+        }
+        return .body
+    }
+
+    static func layout(lines raw: [Line], bounds: CGRect, title: String, number: Int,
+                       analysis: PageAnalysis = PageAnalysis()) -> [Paragraph] {
+        let lines = raw.filter { line in
+            let t = line.text, y = line.box.midY - bounds.minY
+            if t.lowercased().hasPrefix("arxiv:") && (t.count < 75 || line.box.height > line.box.width) { return false }
+            if (y < bounds.height * 0.085 || y > bounds.height * 0.91) && Int(t) != nil { return false }
+            if number > 1 && y > bounds.height * 0.865 && t.count < 80 &&
+                (t.hasPrefix("\(number) ") || t.hasSuffix(" \(number)") || t == title) { return false }
+            return true
+        }
+        guard !lines.isEmpty else { return [] }
+        let widths = lines.filter { $0.text.count > 36 }.map(\.box.width).sorted()
+        let column = widths.isEmpty ? bounds.width * 0.7 : widths[widths.count * 3 / 4]
+        let twoColumns = column < bounds.width * 0.47
+        var consumed = Set<Int>()
+        var inserts = [Int: [Paragraph]]()
+        let captions = lines.indices.filter { role(lines[$0].text) == .caption }
+
+        // Preserve the original table cells and rules, including subscripts and mathematical notation.
+        for table in analysis.tables {
+            let cells = lines.indices.filter { table.contains(lines[$0].box.center) && !captions.contains($0) }
+            guard let index = cells.first, cells.count >= 3 else { continue }
+            let cellsBox = cells.reduce(table) { $0.union(lines[$1].box) }
+            let region = cellsBox.insetBy(dx: -6, dy: -7).intersection(bounds)
+            inserts[index, default: []].append(Paragraph(original: "表格", role: .table, box: region))
+            consumed.formUnion(lines.indices.filter { region.contains(lines[$0].box.center) && !captions.contains($0) })
+        }
+
+        for index in captions {
+            let caption = lines[index]
+            let table = caption.text.lowercased().hasPrefix("table") || caption.text.hasPrefix("表")
+            let x = caption.box.minX
+            let right = lines.filter { abs($0.box.midY - caption.box.midY) < 3 && $0.box.minX < caption.box.maxX + 14 }
+                .map(\.box.maxX).max() ?? caption.box.maxX
+            let width = max(column, right - x)
+            let span = CGRect(x: x - 12, y: bounds.minY, width: width + 24, height: bounds.height).intersection(bounds)
+            let nearby = lines.indices.filter { span.minX...span.maxX ~= lines[$0].box.midX }
+            if table {
+                // Narrow tables inset beside a paragraph can precede their own caption in PDFKit order.
+                if width > caption.box.width * 1.8, let sibling = lines.indices.first(where: {
+                    lines[$0].box.maxX < x && abs(lines[$0].box.midY - caption.box.midY) < 4
+                }) {
+                    let cells = lines.indices.filter {
+                        let r = lines[$0].box
+                        return r.maxY <= caption.box.minY + 2 && r.minX >= x - 5 && r.maxX <= caption.box.maxX + 8
+                    }.sorted { lines[$0].box.midY > lines[$1].box.midY }
+                    var rows = [Int](), bottom = caption.box.minY
+                    for k in cells {
+                        let r = lines[k].box
+                        if consumed.contains(k) || captions.contains(k) || bottom - r.maxY > 8 { break }
+                        rows.append(k)
+                        bottom = min(bottom, r.minY)
+                    }
+                    if rows.count >= 3 {
+                        let region = rows.reduce(CGRect.null) { $0.union(lines[$1].box) }.insetBy(dx: -5, dy: -3)
+                        inserts[sibling, default: []] += [Paragraph(original: caption.text, role: .caption),
+                            Paragraph(original: "表格", role: .table, box: region.intersection(bounds))]
+                        consumed.formUnion(rows)
+                        consumed.insert(index)
+                        continue
+                    }
+                }
+                // Fallback for tables with no detectable grid.
+                var cursor = index + 1
+                while cursor < lines.count, lines[cursor-1].box.width > width * 0.72,
+                      abs(lines[cursor].box.minX - x) < 5, !lines[cursor-1].text.hasSuffix("."),
+                      abs(lines[cursor-1].box.minY - lines[cursor].box.maxY) < 5,
+                      lines[cursor].box.height >= caption.box.height * 0.83 { cursor += 1 }
+                guard cursor < lines.count, !consumed.contains(cursor) else { continue }
+                var rect = CGRect.null
+                var cells = [Int]()
+                for k in nearby where k >= cursor {
+                    let r = lines[k].box
+                    if r.height > caption.box.height * 1.12 || (!rect.isNull && rect.minY - r.maxY > 13)
+                        || captions.contains(k) || consumed.contains(k) { break }
+                    if r.width > width * 0.88 && lines[k].text.filter(\.isNumber).count < 3 && !cells.isEmpty { break }
+                    cells.append(k)
+                    rect = rect.union(r)
+                }
+                if cells.count >= 3 && cells.contains(where: { lines[$0].text.filter(\.isNumber).count >= 3 }) {
+                    let box = CGRect(x: span.minX, y: rect.minY-5, width: span.width, height: rect.height+10)
+                    inserts[cursor, default: []].append(Paragraph(original: "表格", role: .table, box: box.intersection(bounds)))
+                    consumed.formUnion(cells)
+                }
+                continue
+            }
+            // A figure ends at its caption. Search upwards for the preceding paragraph or byline.
+            let bottom = caption.box.maxY + 1
+            var top = inserts.values.joined().compactMap(\.box).filter { $0.intersects(span) && $0.minY > bottom }
+                .map(\.minY).min() ?? bounds.maxY - 16
+            for k in nearby where lines[k].box.midY > bottom {
+                let line = lines[k]
+                if consumed.contains(k) || captions.contains(k) || line.text.contains("@")
+                    || (number == 1 && line.text.contains(#/\b(University|Institute|Laboratory|Lab)\b/#))
+                    || line.text == title || (line.box.width > width * 0.72 && line.text.count > 52)
+                    || (line.text.count > 18 && line.text.hasSuffix(".") && line.box.height >= caption.box.height * 0.85) {
+                    top = min(top, line.box.minY - 1)
+                }
+            }
+            guard top - bottom > 22 else { continue }
+            let area = CGRect(x: span.minX, y: bottom, width: span.width, height: top-bottom)
+            guard let crop = analysis.inkBounds(in: area), crop.height > 18 else { continue }
+            let labels = nearby.filter { crop.insetBy(dx: -2, dy: -2).contains(lines[$0].box.center) }
+            consumed.formUnion(labels)
+            inserts[index, default: []].append(Paragraph(original: "插图", role: .figure, box: crop))
+        }
+
+        // A displayed equation and its right-aligned number can be split into dozens of PDF runs.
+        for i in lines.indices where !consumed.contains(i) {
+            let line = lines[i]
+            // An isolated centered expression may have no equation number.
+            if !twoColumns, abs(line.box.midX - bounds.midX) < 10, line.box.width < column * 0.7,
+               line.text.contains(#/^\S{1,10}\s*[=∝∈]/#),
+               !lines.indices.contains(where: { $0 != i && abs(lines[$0].box.midY-line.box.midY) < 9 }) {
+                let region = line.box.insetBy(dx: -6, dy: -4).intersection(bounds)
+                inserts[i, default: []].append(Paragraph(original: "公式", role: .formula, box: region))
+                consumed.insert(i)
+                if i+1 < lines.count, lines[i+1].text == "." { consumed.insert(i+1) }
+                continue
+            }
+            guard line.text.contains(#/\(\d+[a-z]?\)\s*$/#),
+                  line.box.width < column * 0.78, line.box.maxX > bounds.minX + column * 0.8 else { continue }
+            let y = line.box.midY
+            let center = lines.indices.filter {
+                let r = lines[$0].box
+                if twoColumns && (line.box.midX < bounds.midX) != (r.midX < bounds.midX) { return false }
+                let tolerance: CGFloat = r.width < column * 0.4 && r.height <= line.box.height ? 13 : 9
+                return !consumed.contains($0) && abs(r.midY - y) < tolerance
+            }
+            let text = center.map { lines[$0].text }.joined()
+            guard text.contains(#/[=+−∑∈∥∇∝∼√∫|]/#) || (text.count < 90 && center.count >= 3) else { continue }
+            let rect = center.reduce(CGRect.null) { $0.union(lines[$1].box) }
+            let crop = CGRect(x: line.box.maxX-column-3, y: rect.minY-4, width: column+6, height: rect.height+8).intersection(bounds)
+            inserts[center[0], default: []].append(Paragraph(original: "公式", role: .formula, box: crop))
+            consumed.formUnion(center)
+        }
+
+        if number == 1 || lines.first?.text == title {
+            let detected = PDFText.title(lines)
+            let target = title.lowercased().oneLine
+            if let start = lines.prefix(15).firstIndex(where: {
+                $0.text.count > 5 && (target.hasPrefix($0.text.lowercased()) || detected.hasPrefix($0.text))
+            }) {
+                var end = start + 1
+                var heading = lines[start].text
+                while end < lines.count && end < start+4 {
+                    if heading.lowercased() == target { break }
+                    let next = heading + " " + lines[end].text
+                    if !target.hasPrefix(next.lowercased()) && !detected.hasPrefix(next) { break }
+                    heading = next
+                    end += 1
+                }
+                inserts[start, default: []].append(Paragraph(original: heading, role: .title))
+                consumed.formUnion(0..<end)
+                if end < lines.count && lines[end].text.lowercased() == "supplementary material" { end += 1 }
+                var authors = [String]()
+                for k in end..<lines.count {
+                    let t = lines[k].text
+                    if consumed.contains(k) || captions.contains(k) || role(t) != .body || analysis.startsLongParagraph(at: lines[k].box) ||
+                        t.contains(#/(?i)^(abstract|keywords|introduction|摘要|关键词)\b/#) ||
+                        (t.count > 75 && !t.contains("@")) { break }
+                    authors.append(t)
+                }
+                if let first = authors.first, authors.count >= 2 || first.contains("@") ||
+                    first.contains(#/^\p{Lu}\S*\s+\p{Lu}/#) || first.contains(#/^\p{Han}{2,4}$/#) {
+                    inserts[end, default: []].append(Paragraph(original: authors.joined(separator: "\n"), role: .author))
+                    consumed.formUnion(end..<(end+authors.count))
+                }
+            }
+        }
+
+        var output = [Paragraph]()
+        var run = [Line]()
+        let citation = #/^(?:\d{1,3}\.|\[\d{1,3}\])(?:\s|$)/#
+        let referenceHeading = #/(?i)^(references|bibliography|参考文献)$/#
+        var references = lines.filter { $0.text.contains(citation) && $0.text.contains(",") }.count >= 4
+            || lines.first?.text.contains(#/^\d+\.\s+\p{Lu}[^ ]*,[A-Z\s]/#) == true
+        func flush() {
+            guard !run.isEmpty else { return }
+            if references {
+                output.append(Paragraph(original: run.map(\.text).joined(separator: " ").replacing(#/- (?=[a-z])/#, with: ""), role: .body))
+            } else {
+                var parts = [Paragraph]()
+                for text in PDFText.paragraphs(run) {
+                    let next = Paragraph(original: text, role: role(text))
+                    if let last = parts.last, last.original.count > 20, let merged = joined(last, next) {
+                        parts[parts.count-1] = merged
+                    } else {
+                        parts.append(next)
+                    }
+                }
+                output += parts
+            }
+            run.removeAll(keepingCapacity: true)
+        }
+        for i in lines.indices {
+            if let incoming = inserts[i] { flush(); output += incoming }
+            if consumed.contains(i) { continue }
+            let line = lines[i]
+            let kind = role(line.text)
+            if references && line.text.contains(citation) { flush() }
+            if references && line.text.contains(#/^[A-Z](?:\.\d+)*\s+[A-Z]/#) { flush(); references = false }
+            if references && !line.text.contains(referenceHeading) {
+                run.append(line)
+                continue
+            }
+            if kind == .heading || kind == .subheading {
+                flush()
+                output.append(Paragraph(original: line.text, role: kind))
+                if line.text.contains(referenceHeading) { references = true }
+                continue
+            }
+            if kind == .caption || line.text.contains(#/(?i)^(?:(?:abstract|keywords)\b|[•–]\s+)/#) { flush() }
+            if run.first?.text.contains(#/(?i)^abstract/#) != true, let last = run.last, line.box.midY < last.box.midY - 4,
+               analysis.startsParagraph(at: line.box), last.text.last.map({ ".!?。".contains($0) }) == true { flush() }
+            if let last = run.last, abs(line.box.midY-last.box.midY) < min(line.box.height,last.box.height)*0.42,
+                line.box.minX - last.box.maxX < 17 {
+                run[run.count-1] = Line(text: last.text + " " + line.text, box: line.box.union(last.box))
+            } else { run.append(line) }
+        }
+        flush()
+        return output
+    }
+}
+
+private extension CGRect {
+    var center: CGPoint { CGPoint(x: midX, y: midY) }
+}
+
+/// Vision supplies block boundaries, while the PDF text layer supplies the actual glyphs.
+struct PageAnalysis {
+    static let fusedWords = #/[A-Za-z]{30,}/#
+    var spacing = [String: String]()
+    var text = [PDFText.Line]()
+    var paragraphs = [CGRect]()
+    var tables = [CGRect]()
+    var raster: CGContext?
+    var bounds: CGRect = .zero
+
+    static func read(_ page: PDFPage, lines: [PDFText.Line], first: Bool) async -> PageAnalysis {
+        let b = page.bounds(for: .cropBox)
+        let markers = lines.filter { Reflow.role($0.text) == .caption }
+        let needsSpacing = lines.contains { $0.text.contains(fusedWords) }
+        let needsStructure = first || lines.isEmpty || needsSpacing || markers.contains { $0.text.lowercased().hasPrefix("table") || $0.text.hasPrefix("表") }
+        guard (needsStructure || !markers.isEmpty), page.rotation == 0 else { return PageAnalysis() }
+        let scale = min(2, 1430 / max(b.width, b.height))
+        guard let c = CGContext(data: nil, width: Int(b.width*scale), height: Int(b.height*scale), bitsPerComponent: 8,
+                                bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return PageAnalysis() }
+        c.scaleBy(x: scale, y: scale)
+        c.setFillColor(gray: 1, alpha: 1)
+        c.fill(CGRect(origin: .zero, size: b.size))
+        page.draw(with: .cropBox, to: c)
+        var result = PageAnalysis(raster: c, bounds: b)
+        guard needsStructure, let image = c.makeImage() else { return result }
+        if #available(macOS 26, *), let document = try? await RecognizeDocumentsRequest().perform(on: image).first?.document {
+            func rect(_ region: NormalizedRegion) -> CGRect {
+                region.boundingBox.toImageCoordinates(b.size).offsetBy(dx: b.minX, dy: b.minY)
+            }
+            result.tables = document.tables.map { rect($0.boundingRegion) }
+            for p in document.paragraphs {
+                let r = rect(p.boundingRegion)
+                result.paragraphs.append(r)
+                if lines.isEmpty {
+                    result.text.append(.init(text: p.transcript.oneLine, box: r))
+                } else if needsSpacing {
+                    // Borrow only spaces from Vision when every PDF character agrees.
+                    for line in p.lines {
+                        let text = PDFText.normalize(line.transcript)
+                        result.spacing[text.replacing(" ", with: "")] = text
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    func startsLongParagraph(at line: CGRect) -> Bool {
+        paragraphs.contains { $0.height > 2 * line.height && abs($0.maxY - line.maxY) < 5 }
+    }
+
+    func startsParagraph(at line: CGRect) -> Bool {
+        paragraphs.contains { abs($0.maxY - line.maxY) < 5 && abs($0.minX - line.minX) < 12 }
+    }
+
+    // Scan only the band above the caption. Keep internal white space in multi-panel figures.
+    func inkBounds(in region: CGRect) -> CGRect? {
+        guard let image = raster, let pixels = image.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let sx = CGFloat(image.width) / bounds.width, sy = CGFloat(image.height) / bounds.height
+        let r = region.intersection(bounds)
+        guard !r.isNull else { return nil }
+        let left = max(0, Int((r.minX-bounds.minX)*sx)), right = min(image.width, Int((r.maxX-bounds.minX)*sx))
+        let top = max(0, Int((bounds.maxY-r.maxY)*sy)), bottom = min(image.height, Int((bounds.maxY-r.minY)*sy))
+        var x0 = right, x1 = left, y0 = bottom, y1 = top
+        for y in stride(from: bottom-1, through: top, by: -1) {
+            let row = pixels + y * image.bytesPerRow
+            var a = right, z = left
+            for x in left..<right where row[x] < 240 { a = min(a,x); z = x }
+            if z > a {
+                if y1-y0 > Int(16*sy) && y0-y > Int(10*sy) { break }
+                x0 = min(x0,a); x1 = max(x1,z); y0 = y; y1 = max(y1,y)
+            }
+        }
+        guard y1 > y0 else { return nil }
+        return CGRect(x: bounds.minX + CGFloat(x0)/sx, y: bounds.maxY - CGFloat(y1+1)/sy,
+                      width: CGFloat(x1-x0+1)/sx, height: CGFloat(y1-y0+1)/sy)
+            .insetBy(dx: -1.5, dy: -1.5).intersection(r)
+    }
+}

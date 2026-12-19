@@ -32,15 +32,36 @@ struct Paper: Identifiable, Codable, Equatable {
     var page = 1
     var added = Date()
     var opened: Date?
+    var reflow: ReflowSummary?
+    var readingStyle: ArticleStyle?
     static let example = Paper(id: UUID(uuidString: "A140A9E4-71B1-4BD0-8F1D-6A9503958990")!,
                                title: "What Gets Lost in Average Pooling?", authors: "AI4Paper",
                                filename: "Example.pdf", pageCount: 2)
     var isExample: Bool { id == Self.example.id }
 }
 
+struct ReflowSummary: Codable, Equatable {
+    var translated: Int
+    var total: Int
+    var complete: Bool { total > 0 && translated == total }
+
+    init(_ pages: [[Paragraph]]) {
+        let text = pages.joined().filter(\.translatable)
+        total = text.count
+        translated = text.filter { $0.translation != nil }.count
+    }
+}
+
 struct Paragraph: Codable, Equatable {
+    enum Role: String, Codable {
+        case title, author, heading, subheading, body, caption, figure, table, formula
+    }
     var original: String
     var translation: String?
+    var role: Role?
+    var box: CGRect?
+    var endPage: Int?
+    var translatable: Bool { box == nil && role != .author && !original.isEmpty }
 }
 
 struct Papers {
@@ -61,6 +82,15 @@ struct Papers {
     func save(_ pages: [[Paragraph]], for id: UUID) throws {
         guard id != Paper.example.id else { return }
         try JSONEncoder().encode(pages).write(to: url(id, type: "json"), options: .atomic)
+    }
+
+    // Keep the PDF text index and older translations intact when building the reading edition.
+    func reflowURL(_ id: UUID) -> URL {
+        documents.appendingPathComponent(id.uuidString + ".reflow.json")
+    }
+    func saveReflow(_ pages: [[Paragraph]], for id: UUID) throws {
+        guard id != Paper.example.id else { return }
+        try JSONEncoder().encode(pages).write(to: reflowURL(id), options: .atomic)
     }
 
     // Keep page coordinates in the library. Render a crop only for a preview or an explicit send.

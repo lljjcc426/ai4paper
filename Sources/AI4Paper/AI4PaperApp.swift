@@ -51,7 +51,7 @@ struct AI4PaperApp: App {
                         workspace.reader.bilingual = false
                         workspace.reader.searchOpen = true
                     }.keyboardShortcut("f")
-                    Button("原文 / 双语") { workspace.reader.bilingual.toggle() }.keyboardShortcut("b", modifiers: [.command,.shift])
+                    Button("PDF / AI 重排") { workspace.reader.bilingual.toggle() }.keyboardShortcut("b", modifiers: [.command,.shift])
                     Button("放大") { workspace.reader.zoom(1) }.keyboardShortcut("=")
                     Button("缩小") { workspace.reader.zoom(-1) }.keyboardShortcut("-")
                     Button("适合宽度") { workspace.reader.zoom(0) }.keyboardShortcut("0")

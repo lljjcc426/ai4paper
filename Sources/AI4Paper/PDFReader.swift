@@ -1,16 +1,27 @@
 import SwiftUI
 import PDFKit
+import WebKit
 
 @Observable @MainActor
 final class ReaderState {
     var paperID: UUID?
-    var pages: [[Paragraph]] = []
+    var pages: [[Paragraph]] = [] { didSet { revision += 1 } }
+    var revision = 0
+    @ObservationIgnored weak var article: WKWebView?
     var page = 1
     var count = 1
     var bilingual = false
     var paragraphTarget: Int?
     var clipping = false
-    var textSize: CGFloat = 16
+    var textSize: CGFloat = 20
+    var style = ArticleStyle.parallel
+    var layoutReady = false
+    var jump = 0
+    var emphasis = false
+    var leading = 1.4
+    var columnWidth = 684.0
+    var screenshotTranslation = false
+    var requestTranslation = false
     var search = ""
     var searchOpen = false
     var didSearch = false
@@ -19,19 +30,18 @@ final class ReaderState {
     @ObservationIgnored weak var view: PaperPDFView?
     @ObservationIgnored var pending: Quote?
 
-    var paragraphs: [Paragraph] { pages.indices.contains(page - 1) ? pages[page - 1] : [] }
-    var pageTranslated: Bool { paragraphs.allSatisfy { $0.translation != nil } }
-    var allTranslated: Bool { pages.allSatisfy { page in page.allSatisfy { $0.translation != nil } } }
+    var summary: ReflowSummary { ReflowSummary(pages) }
 
     func go(to number: Int) {
         page = min(count, max(1, number))
+        if bilingual { paragraphTarget = nil; jump += 1 }
         if !bilingual, let view, let target = view.document?.page(at: page - 1) {
             view.go(to: target)
         }
     }
 
     func zoom(_ delta: Int) {
-        if bilingual { textSize = delta == 0 ? 16 : min(28, max(12, textSize + CGFloat(delta))) }
+        if bilingual { textSize = delta == 0 ? 20 : min(30, max(12, textSize + CGFloat(delta))) }
         else if delta == 0 { view?.fitWidth() }
         else if let view {
             view.followWidth = false
@@ -54,7 +64,11 @@ final class ReaderState {
     func reveal(_ quote: Quote) {
         if let index = quote.paragraph {
             bilingual = true
-            paragraphTarget = index
+            if quote.translated == true || style == .chinese { style = .parallel }
+            let blocks = pages.indices.contains(quote.page-1) ? pages[quote.page-1] : []
+            let match = blocks.firstIndex { ($0.translation ?? "").contains(quote.text) || $0.original.contains(quote.text) }
+            paragraphTarget = match ?? index
+            jump += 1
             return
         }
         if bilingual { bilingual = false; pending = quote; return }
@@ -201,60 +215,6 @@ struct PDFSurface: NSViewRepresentable {
                   let first = selection.pages.first, let last = selection.pages.last else { w.selection = nil; return }
             w.selection = Quote(paperID: owner.paper.id, title: owner.paper.title, page: document.index(for: first) + 1,
                                 endPage: document.index(for: last) + 1, text: text)
-        }
-    }
-}
-
-// A wrapping, selectable paragraph. Selection is reported for both source text and translations.
-struct SelectableParagraph: NSViewRepresentable {
-    let value: String
-    let font: NSFont
-    let translation: Bool
-    let onSelect: (String) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
-    func makeNSView(context: Context) -> NSTextView {
-        let view = NSTextView()
-        view.isEditable = false
-        view.isSelectable = true
-        view.drawsBackground = false
-        view.textContainerInset = .zero
-        view.textContainer?.lineFragmentPadding = 0
-        view.textContainer?.widthTracksTextView = true
-        view.isHorizontallyResizable = false
-        view.isVerticallyResizable = true
-        view.delegate = context.coordinator
-        return view
-    }
-    func updateNSView(_ view: NSTextView, context: Context) {
-        context.coordinator.owner = self
-        guard view.string != value || context.coordinator.size != font.pointSize else { return }
-        context.coordinator.size = font.pointSize
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = translation ? 6 : 4
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: style
-        ]
-        if translation {
-            attrs[.underlineStyle] = NSUnderlineStyle.single.union(.patternDot).rawValue
-            attrs[.underlineColor] = NSColor.tertiaryLabelColor
-        }
-        view.textStorage?.setAttributedString(NSAttributedString(string: value, attributes: attrs))
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, let container = nsView.textContainer, let manager = nsView.layoutManager else { return nil }
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        manager.ensureLayout(for: container)
-        return CGSize(width: width, height: ceil(manager.usedRect(for: container).height) + 2)
-    }
-    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
-        var owner: SelectableParagraph
-        var size: CGFloat = 0
-        init(owner: SelectableParagraph) { self.owner = owner }
-        func textViewDidChangeSelection(_ notification: Notification) {
-            guard let view = notification.object as? NSTextView else { return }
-            let text = (view.string as NSString).substring(with: view.selectedRange()).trimmed
-            if !text.isEmpty || view.window?.firstResponder === view { owner.onSelect(text) }
         }
     }
 }

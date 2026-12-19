@@ -283,6 +283,17 @@ struct LibraryItem: View {
                 Menu { PaperMenu(paper: paper) } label: { Image(systemName: "ellipsis").frame(width: 22, height: 26) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
+            HStack(spacing: grid ? 3 : 12) {
+                edition("PDF", "doc.richtext", style: nil, saved: true)
+                edition(w.layoutProgress[paper.id] != nil ? "重排中" : "AI 重排", "wand.and.stars",
+                        style: .original, saved: paper.reflow != nil)
+                edition("AI 翻译", "translate", style: .parallel, saved: (paper.reflow?.translated ?? 0) > 0)
+                if !grid, let summary = paper.reflow, summary.translated > 0 || w.translating == paper.id {
+                    Text(summary.complete ? "已译全文" : "已译 \(summary.translated) / \(summary.total) 段")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }.padding(.leading, grid ? 0 : 67)
             if !grid { Divider().offset(y: 9) }
         }.padding(.horizontal, 7).padding(.vertical, 10)
             .contextMenu { PaperMenu(paper: paper) }
@@ -294,6 +305,20 @@ struct LibraryItem: View {
             }
     }
 
+    private func edition(_ title: String, _ icon: String, style: ArticleStyle?, saved: Bool) -> some View {
+        Button {
+            w.openEdition(paper, style: style)
+            if style == .parallel { w.reader.requestTranslation = true }
+        } label: {
+            HStack(spacing: 4) {
+                if !grid || title == "PDF" { Image(systemName: icon) }
+                Text(title)
+            }.font(.system(size: 11.5, weight: .medium)).fixedSize()
+                .padding(.horizontal, grid ? 5 : 7).frame(height: 23)
+                .foregroundStyle(saved ? Color.inkBlue : Color.secondary)
+                .background((saved ? Color.inkBlue : Color.primary).opacity(saved ? 0.075 : 0.045), in: RoundedRectangle(cornerRadius: 5))
+        }.buttonStyle(HoverButton(radius: 5)).help(saved ? "打开已保存的" + title : "生成" + title)
+    }
     private var preview: some View {
         Group {
             if let thumb { Image(nsImage: thumb).resizable().scaledToFit().shadow(color: .black.opacity(0.16), radius: 3, y: 1) }
