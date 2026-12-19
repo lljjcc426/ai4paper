@@ -60,10 +60,6 @@ details[open] summary::before{transform:rotate(135deg)}
 .tools{position:absolute;right:0;bottom:calc(100% + 7px);display:flex;opacity:0;transition:opacity .12s;border-radius:6px;border:1px solid var(--edge);
     background:var(--page);overflow:hidden;z-index:1;box-shadow:0 1px 3px #00000008}
 .author + .media{margin-top:28px}
-@media(min-width:790px){
-    .media.figure{margin-top:1.25em}
-    .media.figure .tools{left:calc(100% + 10px);right:auto;top:0;bottom:auto;white-space:nowrap}
-}
 .media:hover .tools,.tools:focus-within,.author + .media .tools{opacity:1}
 button{padding:6px 8px;border:0;background:var(--page);color:var(--ink);font-size:12px;line-height:16px}
 button:hover{color:var(--link);background:color-mix(in srgb,var(--link) 7%,var(--page))}
@@ -87,6 +83,69 @@ mark{background:transparent;color:inherit}
 dialog{padding:14px;max-width:95vw;border:none;background:var(--page);border-radius:9px;cursor:zoom-out}
 dialog::backdrop{background:#1119}
 dialog img{display:block;max-width:88vw;max-height:86vh}
+
+/* The crop is retained in every mode, including after a model transcription. */
+.media .plate{position:relative}
+.media.figure:has(.tags){width:100%}
+.media img{-webkit-user-drag:none}
+.media .layer{position:absolute;inset:0;pointer-events:none;color:#172039;container-type:inline-size}
+.layer .tag{position:absolute;display:flex;align-items:center;justify-content:center;overflow:hidden;line-height:1.06;
+ padding:0;border-radius:2px;background:#f7f9ff;font-family:-apple-system,'PingFang SC',sans-serif;font-weight:500;line-break:anywhere;overflow-wrap:anywhere;
+ box-shadow:0 0 0 .5px #c6cdf5;pointer-events:auto;cursor:text}
+.layer .tag.vertical{writing-mode:vertical-rl}
+.media .viewport{max-width:100%;overflow:auto;overscroll-behavior-x:contain}
+body:not(.original) .media .viewport.zoom{max-height:67vh}
+body:not(.original) .media .viewport.zoom .plate{width:max(1050px,210%)}
+.layer .tag.over{outline:2px solid var(--link);z-index:1}
+.media .switcher{display:flex;gap:6px;align-items:center;justify-content:flex-end;margin:8px 0;
+ font:12px/1.5 -apple-system,'PingFang SC',sans-serif;color:var(--note);-webkit-user-select:none}
+.switcher span{margin-right:auto;text-align:left}
+.switcher button{border:0;background:transparent;color:var(--note);border-radius:5px;font-weight:500;padding:3px 6px;white-space:nowrap}
+.switcher button:hover,.switcher button[aria-pressed=true]{background:color-mix(in srgb,var(--link) 10%,var(--page));color:var(--link)}
+.media .tags{margin:0;text-align:left;border-block:1px solid var(--edge);padding:.25em 0;font:14px/1.55 -apple-system,'PingFang SC',sans-serif}
+.tags summary{padding:7px 2px;color:var(--note);font-weight:500}
+.tags .pair{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:7px 4px;overflow-wrap:anywhere}
+.tags .pair+.pair{border-top:1px solid var(--edge)}
+.tags .pair:hover,.tags .pair.over{background:color-mix(in srgb,var(--link) 6%,var(--page))}
+.tags .en{color:var(--note)}
+body.chinese .tags .en{display:none}
+body.chinese .tags .pair{grid-template-columns:1fr}
+body.original .supplement,body.original .layer,.media.plain .layer,body.chinese .table.with-grid:not(.plain) .plate,
+.media.table.plain .grid{display:none}
+.media.table.with-grid,.media.formula{width:100%;max-width:none!important}
+.media.table.with-grid .plate{margin:auto;max-width:var(--print-width)}
+.grid{overflow:auto;max-height:min(510px,65vh);border-block:1px solid var(--ink);overscroll-behavior-x:contain}
+.grid table{width:max-content;min-width:100%;border-spacing:0;font:clamp(12px,.74em,18px)/1.4 -apple-system,'PingFang SC',sans-serif;
+ font-variant-numeric:tabular-nums;text-align:right}
+.grid th,.grid td{background:var(--page);border-bottom:1px solid var(--edge);padding:7px 9px;white-space:nowrap}
+.grid thead{position:sticky;top:0;z-index:1}
+.grid thead th{background:color-mix(in srgb,var(--ink) 5%,var(--page));vertical-align:bottom;
+ white-space:normal;min-width:4.15em;word-break:normal;font-weight:600}
+.grid [colspan]{text-align:center;border-inline:1px solid var(--edge)}
+.grid tbody td:first-child,.grid thead tr:first-child th:first-child{text-align:left;position:sticky;left:0;min-width:6em;max-width:min(12em,32vw);white-space:normal;overflow-wrap:anywhere;
+ box-shadow:1px 0 var(--edge)}
+.grid thead tr:first-child th:first-child{z-index:2}
+.grid tbody tr:hover td{background:color-mix(in srgb,var(--link) 6%,var(--page))}
+.media.formula{margin:1.8em 0 1em}
+.media.formula .plate{max-width:var(--print-width);margin:auto}
+.formula .typeset{display:flex;align-items:center;gap:10px;max-width:100%;min-height:2.3em}
+.expression,.tex,.expression *{-webkit-user-select:text;user-select:text;cursor:text}
+.expression{flex:1;min-width:0;overflow:auto;padding:.42em .18em;line-height:1.45;overscroll-behavior-x:contain}
+.expression math{font-family:'STIX Two Math','STIXGeneral',math;font-size:1.05em;display:block;margin:0 auto;width:max-content}
+.expression mtd{padding-block:.32em}
+.expression mtable[columnalign="right left"]>mtr>mtd:first-child{text-align:right;padding-right:0}
+.expression mtable[columnalign="right left"]>mtr>mtd+ mtd{text-align:left;padding-left:0}
+.expression munderover{margin-inline:.12em}
+.formula .eqno{font:normal .92em 'Times New Roman',serif;flex:none}
+.formula .tex{font:13px/1.65 'SF Mono',Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;
+ background:color-mix(in srgb,var(--ink) 4%,var(--page));border-radius:7px;text-align:left;margin:0}
+.formula .switcher{opacity:.65}
+.formula:hover .switcher,.formula:focus-within .switcher{opacity:1}
+.formula .grab{cursor:grab;-webkit-user-drag:element;color:var(--link)}
+.formula .grab:active{cursor:grabbing}
+.media [hidden]{display:none!important}
+@media print{.media .switcher,.tools{display:none}.grid{max-height:none;overflow:visible}.grid table{font-size:9px}}
+
 </style>
 </head>
 <body><main><article id="article"></article></main>
@@ -231,8 +290,203 @@ function destination(item){
   const section=sectionNumber(item)
   if(section)return ['section',section]
 }
+
+const visuals=[]
+function switcher(el,hint){
+  const bar=make('div','switcher')
+  bar.append(make('span','',hint))
+  el.append(bar)
+  return bar
+}
+// Scale modest overruns to the reading column. Very long lines scroll inside
+// the formula instead of shrinking the symbols beyond legibility.
+function fitFormulas(scope){
+  const maths=Array.from(scope.querySelectorAll('.typeset:not([hidden]) math'))
+  for(const math of maths)math.style.fontSize=''
+  const sizes=maths.map(math=>{
+    const width=math.closest('.expression').clientWidth-12
+    const natural=math.getBoundingClientRect().width
+    if(width>0 && natural>width)return Math.max(14,parseFloat(getComputedStyle(math).fontSize)*width/natural)
+  })
+  maths.forEach((math,i)=>{if(sizes[i])math.style.fontSize=sizes[i]+'px'})
+}
+window.addEventListener('resize',()=>fitFormulas(article))
+function showFormula(el,item,plate){
+  const tex=item.visual?.latex
+  const raw=tex||item.formulaText
+  if(!raw)return
+  const line=make('div','typeset'),math=make('div','expression'),source=make('pre','tex',raw)
+  line.append(math)
+  if(item.equationNumber)line.append(make('span','eqno','('+item.equationNumber+')'))
+  el.append(line,source)
+  let ready=false
+  if(tex && window.katex){
+    try{
+      katex.render(tex,math,{output:'mathml',displayMode:true,trust:false,maxSize:20,strict:'ignore'})
+      math.querySelectorAll('annotation').forEach(n=>n.remove())
+      math.dataset.notation=tex
+      ready=true
+    }catch{ /* An unsupported command still has its original crop and selectable source. */ }
+  }
+  const bar=switcher(el,'')
+  const grab=make('button','grab','⠿ 拖到对话')
+  grab.draggable=true
+  grab.title='拖动整条公式，或点击选中公式源码'
+  grab.dataset.formula=raw
+  const options=[]
+  function activate(target){
+    for(const {view,btn} of options){
+      view.hidden=view!==target
+      btn.setAttribute('aria-pressed',String(view===target))
+    }
+  }
+  line.hidden=true
+  for(const [label,view] of [['排版',line],[tex?'LaTeX':'提取文字',source],['原式',plate]]){
+    if(view===line&&!ready)continue
+    const btn=make('button','',label)
+    btn.onclick=()=>{activate(view);if(view===line)fitFormulas(el)}
+    options.push({view,btn});bar.append(btn)
+  }
+  grab.onclick=()=>{
+    activate(source)
+    const range=document.createRange()
+    range.selectNodeContents(source)
+    getSelection().removeAllRanges();getSelection().addRange(range)
+  }
+  bar.prepend(grab)
+  activate(ready?line:plate)
+}
+function showTable(el,rows){
+  const translated=make('div','supplement'),grid=make('div','grid')
+  el.classList.add('with-grid')
+  const controls=switcher(translated,'中文表格 · 左右滚动查看各列')
+  const toggle=make('button','','对照原表')
+  toggle.onclick=()=>{
+    const plain=el.classList.toggle('plain')
+    toggle.textContent=plain?'显示译表':'对照原表'
+  }
+  controls.append(toggle)
+  const table=make('table'),head=table.createTHead(),body=table.createTBody()
+  // The model returns full paths. Combine only adjacent labels under the same parent.
+  const paths=rows[0].map(s=>s.split(/\s+\/\s+/))
+  const depth=Math.max(...paths.map(parts=>parts.length))
+  for(let d=0;d<depth;d++){
+    const tr=head.insertRow()
+    for(let j=0;j<paths.length;){
+      const path=paths[j]
+      if(d>=path.length){j++;continue}
+      const cell=make('th'),label=path[d],sub=label.match(/^([A-Za-z])_\{?([a-zA-Z0-9]+)\}?$/)
+      if(sub){
+        cell.append(sub[1],make('sub','',sub[2]))
+        cell.dataset.notation=label
+      }else cell.textContent=label
+      if(d+1===path.length)cell.rowSpan=depth-d
+      else{
+        let end=j+1
+        while(end<paths.length && paths[end].length>d+1 && paths[end].slice(0,d+1).every((s,k)=>path[k]===s))end++
+        cell.colSpan=end-j
+      }
+      cell.scope=cell.colSpan>1?'colgroup':'col'
+      tr.append(cell)
+      j+=cell.colSpan
+    }
+  }
+  for(const row of rows.slice(1)){
+    const tr=body.insertRow()
+    for(const text of row){
+      if(text==='↤')tr.lastElementChild.colSpan++
+      else tr.append(make('td','',text))
+    }
+  }
+  grid.append(table);translated.append(grid);el.append(translated)
+}
+function showLabels(el,labels,plate){
+  if(!labels.length)return
+  const layer=make('div','layer'),translated=make('div','supplement')
+  const bar=switcher(translated,el.classList.contains('table')?'保留原表数值 · 对照行列名称':'图内翻译')
+  const toggle=make('button','','中文标注')
+  toggle.setAttribute('aria-pressed','true')
+  toggle.onclick=()=>toggle.setAttribute('aria-pressed',String(!el.classList.toggle('plain')))
+  bar.append(toggle)
+  const list=make('details','tags')
+  list.append(make('summary','','中英对照 · '+labels.length+' 条'))
+  const slots=[]
+  const aspect=Number(el.dataset.aspect)
+  labels.forEach(({original,translation,boxes,rotations},i)=>{
+    const entry=make('div','pair')
+    entry.append(make('span','en',original),make('span','cn',translation))
+    list.append(entry)
+    // A shared OCR box or a paragraph that spans several panels is safer in the key below.
+    for(const [index,[[x,y],[w,h]]] of boxes.entries()){
+      const angle=rotations?.[index]||0
+      const height=h*aspect
+      if((boxes.length>1&&original.length>24)||w<.006||w*height>.12)continue
+      const vertical=height>2*w
+      const units=[...translation].reduce((n,c)=>n+(c.charCodeAt(0)<128 ? .6 : 1),0)
+      let size=0
+      if(vertical)size=Math.min(w*80,height*90/units)
+      else for(let n=1;n<=Math.min(12,Math.ceil(units));n++){
+        const fit=Math.min(height*86/n,w*92/Math.ceil(units/n))
+        if(fit<=size)break
+        size=fit
+      }
+      if(size<.7)continue
+      const tag=make('span',vertical?'tag vertical':'tag',translation)
+      tag.title=original
+      tag.style.cssText='left:'+100*x+'%;top:'+100*y+'%;width:'+100*w+'%;height:'+100*h+'%;font-size:'+Math.min(size,3.4)+'cqw'
+      if(angle)tag.style.transform='rotate('+angle+'rad)'
+      slots.push({x,y,w,h,angle,tag,entry,i})
+    }
+  })
+  const usable=slots.filter(a=>!slots.some(b=>{
+    if(a.i===b.i)return false
+    const dx=b.x+b.w/2-a.x-a.w/2,dy=(b.y+b.h/2-a.y-a.h/2)*aspect
+    const cos=Math.cos(a.angle),sin=Math.sin(a.angle)
+    return Math.abs(dx*cos+dy*sin)<(a.w+b.w)/2-Math.min(a.w,b.w)*.3 &&
+           Math.abs(dy*cos-dx*sin)<((a.h+b.h)/2-Math.min(a.h,b.h)*.4)*aspect
+  }))
+  for(const {tag,entry} of usable){
+    entry.addEventListener('mouseenter',()=>tag.classList.add('over'))
+    entry.addEventListener('mouseleave',()=>tag.classList.remove('over'))
+    tag.onmouseenter=()=>entry.classList.add('over')
+    tag.onmouseleave=()=>entry.classList.remove('over')
+    layer.append(tag)
+  }
+  toggle.hidden=!usable.length
+  list.open=!usable.length||labels.length<=3||labels.some(t=>t.translation.length>38)
+  plate.append(layer)
+  if(usable.length){
+    const zoom=make('button','','放大标注')
+    const viewport=make('div','viewport')
+    plate.replaceWith(viewport);viewport.append(plate)
+    zoom.onclick=()=>{
+      const larger=viewport.classList.toggle('zoom')
+      zoom.textContent=larger?'适合宽度':'放大标注'
+      if(larger)viewport.scrollIntoView({block:'nearest'})
+    }
+    bar.append(zoom)
+  }
+  translated.append(list)
+  el.append(translated)
+}
+function paintVisual(view,item){
+  const {el,plate,tools}=view
+  const v=item.visual
+  if(view.value===JSON.stringify(v)&&view.painted)return
+  view.value=JSON.stringify(v)
+  view.painted=true
+  el.replaceChildren(plate,tools)
+  plate.querySelector('.layer')?.remove()
+  plate.hidden=false
+  el.classList.remove('plain','with-grid')
+  if(item.role==='formula')showFormula(el,item,plate)
+  else if(v?.rows?.length)showTable(el,v.rows)
+  else if(v?.labels)showLabels(el,v.labels,plate)
+  view.action.textContent=(v?'重新':'')+(item.role==='formula'?'排版公式':item.role==='table'?'翻译表格':'翻译图内文字')
+}
+
 function build(data){
-  article.replaceChildren();blocks=[];destinations.clear()
+  article.replaceChildren();blocks=[];visuals.length=0;destinations.clear()
   // IEEE restarts the lettered subsections under every Roman chapter.
   const targets=new Map()
   const roman=data.flat().some(item=>item.role==='heading' && /^(?:II|III|IV)\. /u.test(item.original))
@@ -263,14 +517,22 @@ function build(data){
       if(item.box){
         el.className='media '+role
         // A narrow inset table or a short equation should retain its print scale.
-        if(role==='table'||role==='formula')el.style.maxWidth=(item.box[1][0]/10)+'em'
-        const img=make('img')
+        el.style.setProperty('--print-width',(item.box[1][0]/10)+'em')
+        el.dataset.aspect=item.box[1][1]/item.box[1][0]
+        if(role==='table')el.style.maxWidth='var(--print-width)'
+        const img=make('img'),plate=make('div','plate')
+        img.draggable=false
+        plate.append(img)
         if(item.equationNumber)img.id='equation-'+part+'-'+item.equationNumber
         img.alt=item.original;img.style.aspectRatio=item.box[1][0]+'/'+item.box[1][1]
         img.onclick=()=>{if(img.src){popup.querySelector('img').src=img.src;popup.showModal()}}
         const tools=make('div','tools')
         tools.append(button('AI 解释','explain',()=>send('explain',pos(el))),button('问问 AI','quote',()=>send('quote',pos(el))))
-        el.append(img,tools);images.observe(el)
+        const action=button('','translate',()=>send('translate',pos(el)))
+        action.title='将这一区域的原图和文字发送给当前模型'
+        tools.prepend(action)
+        visuals.push({el,plate,action,p,i,tools})
+        images.observe(el)
       }else if(role==='author'){
         const names=make('div','names')
         addText(names,item.original)
@@ -305,6 +567,10 @@ function update(data,settings){
   const center=document.elementFromPoint(innerWidth/2,80)?.closest('.block,.media')
   const offset=center?.getBoundingClientRect().top
   if(data&&!blocks.length)build(data)
+  for(const view of visuals){
+    if(data)paintVisual(view,data[view.p][view.i])
+    view.action.disabled=settings.disabled
+  }
   if(data) for(const block of blocks){
     const {el,p,i,role,action}=block,t=data[p][i].translation
     const previous=el.querySelector('.zh')
@@ -322,6 +588,7 @@ function update(data,settings){
   vars.setProperty('--size',settings.size+'px')
   vars.setProperty('--width',settings.width+'px')
   vars.setProperty('--leading',settings.leading)
+  fitFormulas(article)
   if(center && center.isConnected)scrollBy(0,center.getBoundingClientRect().top-offset)
   report()
 }
@@ -352,21 +619,81 @@ function report(){
   if(page!==active){active=page;send('page',{page})}
 }
 document.addEventListener('scroll',report,{passive:true})
-document.addEventListener('selectionchange',()=>{
-  const s=getSelection(), text=s.toString().trim()
-  if(!text || !s.rangeCount){send('clear');return}
+// WebKit flattens selected MathML to e.g. "xiy2". Keep the structure of
+// complete fractions and indexed symbols inside a partial selection.
+function mathSelection(range,start,end,expr){
+  const fragment=range.cloneContents()
+  if(fragment.textContent.trim()===expr.textContent.trim())return expr.dataset.notation
+  const selectors='msub,msup,msubsup,mfrac,msqrt,munder,mover,munderover'
+  let node=start.closest(selectors)
+  while(node?.parentElement?.closest(selectors) && node.parentElement.closest(selectors).textContent===fragment.textContent)
+    node=node.parentElement.closest(selectors)
+  if(node && node.contains(end) && node.textContent===fragment.textContent)
+    fragment.replaceChildren(node.cloneNode(true))
+  for(const el of [...fragment.querySelectorAll(selectors)].reverse()){
+    const [a,b,c]=[...el.children].map(child=>child.textContent)
+    if(!a)continue
+    if(el.localName==='msqrt')el.replaceWith('\\sqrt{'+el.textContent+'}')
+    else if(b){
+      if(el.localName==='mfrac')el.replaceWith('\\frac{'+a+'}{'+b+'}')
+      else if(['msup','mover'].includes(el.localName))el.replaceWith(a+'^{'+b+'}')
+      else el.replaceWith(a+'_{'+b+'}'+(c?'^{'+c+'}':''))
+    }
+  }
+  return fragment.textContent.trim()
+}
+function passageSelection(){
+  const s=getSelection()
+  if(!s.rangeCount||s.isCollapsed)return
   const range=s.getRangeAt(0), element=n=>n.nodeType===1?n:n.parentElement
   const start=element(range.startContainer),end=element(range.endContainer)
-  const block=start.closest('.block');if(!block)return
+  const block=start.closest('.block,.media')
+  if(!block)return
+  const expr=start.closest('.expression')
+  if(expr && expr.contains(end)){
+    const text=mathSelection(range,start,end,expr)
+    if(text)return {...pos(block),text}
+  }
   const copy=range.cloneContents()
-  copy.querySelectorAll('button').forEach(b=>b.remove())
+  copy.querySelectorAll('button,.switcher,[hidden],.tools,.eqno,summary,annotation,details:not([open])').forEach(b=>b.remove())
   if(document.body.classList.contains('parallel'))copy.querySelectorAll('.repeated').forEach(n=>n.remove())
-  if(document.body.classList.contains('original'))copy.querySelectorAll('.zh').forEach(n=>n.remove())
-  if(document.body.classList.contains('chinese'))copy.querySelectorAll('.paired .source').forEach(n=>n.remove())
-  copy.querySelectorAll('[data-notation]').forEach(node=>node.replaceWith(node.dataset.notation))
-  copy.querySelectorAll('.source,.zh').forEach(node=>node.append('\n'))
-  const passage=copy.textContent.trim()
-  if(passage)send('selection',{...pos(block),end:+(end.closest('section')?.dataset.page??block.dataset.page),text:passage,translated:!!start.closest('.zh')})
+  if(document.body.classList.contains('original'))copy.querySelectorAll('.zh,.layer,.supplement').forEach(n=>n.remove())
+  if(document.body.classList.contains('chinese'))copy.querySelectorAll('.paired .source,.tags .en').forEach(n=>n.remove())
+  copy.querySelectorAll('span[data-notation],.expression[data-notation]').forEach(node=>node.replaceWith(node.dataset.notation))
+  copy.querySelectorAll('.source,.zh,.pair,tr,.expression').forEach(node=>node.append('\n'))
+  copy.querySelectorAll('td,th,.tags .en').forEach(node=>{
+    if(node.dataset.notation)node.textContent=node.dataset.notation
+    node.append('\t')
+  })
+  const text=copy.textContent.trim()
+  if(text)return {...pos(block),end:+(end.closest('section')?.dataset.page??block.dataset.page),text,
+    translated:!!start.closest('.zh,.cn,.grid,.layer')}
+}
+document.addEventListener('selectionchange',()=>{
+  const passage=passageSelection()
+  if(passage)send('selection',passage)
+  else send('clear')
+})
+document.addEventListener('dragstart',event=>{
+  const grab=event.target.closest?.('.grab')
+  let q=passageSelection()
+  if(grab){
+    const block=pos(grab.closest('.media'))
+    if(!q||q.page!==block.page||q.index!==block.index)q={...block,text:grab.dataset.formula}
+  }
+  if(!q||!event.dataTransfer)return
+  // Avoid WebKit's HTML drag payload flattening MathML indices or inserting the image URL.
+  event.dataTransfer.clearData()
+  event.dataTransfer.setData('text/plain',q.text)
+  event.dataTransfer.effectAllowed='copy'
+  send('drag',q)
+})
+document.addEventListener('dragend',()=>send('dragend'))
+document.addEventListener('copy',event=>{
+  const q=passageSelection()
+  if(q && getSelection().anchorNode?.parentElement?.closest('.media')){
+    event.clipboardData.setData('text/plain',q.text);event.preventDefault()
+  }
 })
 popup.onclick=()=>popup.close()
 </script></body></html>

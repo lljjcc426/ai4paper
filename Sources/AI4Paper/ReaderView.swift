@@ -8,6 +8,7 @@ struct ReaderView: View {
     @Bindable var reader: ReaderState
     @Environment(Workspace.self) private var w
     @LocalState private var confirmRebuild = false
+    @LocalState private var confirmVisuals = false
     @LocalState private var confirmAll = false
     @LocalState private var appearance = false
     @LocalState private var number = ""
@@ -98,9 +99,16 @@ struct ReaderView: View {
         }
         .alert("AI 翻译全文？", isPresented: $confirmAll) {
             Button("取消", role: .cancel) {}
-            Button("开始翻译") { w.translate(paper: paper) }
+            Button("正文与图表") { w.translate(paper: paper) }
+            Button("仅翻译文字") { w.translate(paper: paper, includeVisuals: false) }
         } message: {
-            Text("将向 \(w.library.connection.label) 发送标题、待译段落、摘要片段、章节和少量前文译法，使用订阅额度或产生 API 费用。遗漏的段落或数字、引文不匹配时会单独重试一次。译文逐批保存在书库原论文下。可随时停止并续译。")
+            Text("将向 \(w.library.connection.label) 发送标题、待译段落、摘要片段、章节和少量前文译法，使用订阅额度或产生 API 费用。选择「正文与图表」还会发送图表和公式的原图及其文字，需要支持图片的模型。结果逐批保存，可停止并续译。")
+        }
+        .alert("翻译图表并重排公式？", isPresented: $confirmVisuals) {
+            Button("取消", role: .cancel) {}
+            Button("开始处理") { w.translate(paper: paper, visualsOnly: true) }
+        } message: {
+            Text("将向 \(w.library.connection.label) 发送尚未处理的插图、表格、公式及相应文字，使用订阅额度或产生 API 费用。保留现有正文译文。")
         }
     }
 
@@ -205,13 +213,19 @@ struct ReaderView: View {
                         .disabled(w.translating != nil || !reader.layoutReady || reader.summary.total == 0)
                     Divider()
                 }
+                if !paper.isExample && reader.pages.joined().contains(where: { $0.isVisual && $0.visual == nil }) {
+                    Button("翻译图表与重排公式…") { confirmVisuals = true }
+                        .disabled(w.translating != nil || !reader.layoutReady)
+                    Divider()
+                }
                 ForEach(ArticleStyle.allCases, id: \.self) { mode in
                     Button {
                         reader.style = mode
                     } label: {
                         if reader.style == mode { Label(mode.rawValue, systemImage: "checkmark") }
                         else { Text(mode.rawValue) }
-                    }.disabled(mode != .original && reader.summary.translated == 0)
+                    }.disabled(mode != .original && reader.summary.translated == 0 &&
+                                  !reader.pages.joined().contains(where: { $0.visual != nil }))
                 }
                 if !paper.isExample {
                     Divider()
@@ -290,7 +304,7 @@ struct ReaderView: View {
             HStack(spacing: 7) {
                 Image(systemName: "circle.grid.2x2.fill").font(.system(size: 11))
                 Text(q.location).font(.system(size: 12))
-                Text(q.imageBox == nil ? "· \(q.text.count) 字符" : "· 图片").font(.system(size: 12))
+                Text(q.imageBox == nil ? "· \(q.text.count) 字符" : (q.paragraph == nil ? "· 图片" : "· 选文与原图")).font(.system(size: 12))
             }.foregroundStyle(.secondary).padding(.horizontal, 6)
                 .onDrag { w.dragProvider(for: q) }.help("拖到对话中")
             Button { w.addQuote(q) } label: {

@@ -51,6 +51,7 @@ final class Workspace {
     var attachments: [Paper] { chat.attachments.compactMap(library.paper) }
     var selection: Quote?
     var draggedQuote: Quote?
+    var articleDrag: Quote?
     var reader = ReaderState()
     private(set) var replies: [UUID: PendingReply] = [:]
     private(set) var replyErrors: [UUID: String] = [:]
@@ -224,7 +225,7 @@ final class Workspace {
             return true
         }
         guard item.canLoadObject(ofClass: NSString.self) else { return false }
-        let selected = selection
+        let selected = articleDrag ?? selection
         item.loadObject(ofClass: NSString.self) { string, _ in
             guard let text = string as? String else { return }
             Task { @MainActor in
@@ -235,7 +236,7 @@ final class Workspace {
     }
 
     func dropText(_ value: String, selection: Quote?) {
-        if let quote = selection, quote.text.oneLine == value.oneLine { addQuote(quote) }
+        if let quote = selection ?? articleDrag, quote.text.oneLine == value.oneLine { addQuote(quote) }
         else { chat.draft += value; focusComposer += 1; saveSoon() }
     }
 
@@ -404,11 +405,13 @@ final class Workspace {
         }
     }
 
-    func translate(paper: Paper, only: TranslationBatch.Position? = nil) {
+    func translate(paper: Paper, only: TranslationBatch.Position? = nil,
+                   includeVisuals: Bool = true, visualsOnly: Bool = false) {
         guard translating == nil, paper.id == reader.paperID, reader.layoutReady, !paper.isExample else { return }
         var pages = reader.pages
-        let batches = TranslationBatch.plan(pages, only: only)
-        guard !batches.isEmpty else { return }
+        let batches = visualsOnly ? [] : TranslationBatch.plan(pages, only: only)
+        let visuals = includeVisuals ? VisualBatch.plan(pages, only: only) : []
+        guard !batches.isEmpty || !visuals.isEmpty else { return }
         let connection = library.connection
         if reader.style == .original { reader.style = .parallel }
         translating = paper.id
@@ -416,6 +419,12 @@ final class Workspace {
         translationTask = Task {
             defer { translating = nil; translationProgress = ""; translationTask = nil }
             do {
+                @MainActor func persist(_ snapshot: [[Paragraph]]) async throws {
+                    let store = files
+                    try await Task.detached { try store.saveReflow(snapshot, for: paper.id) }.value
+                    if reader.paperID == paper.id { reader.pages = snapshot }
+                    updatePaper(paper.id) { $0.reflow = ReflowSummary(snapshot) }
+                }
                 var missing = 0
                 for batch in batches {
                     try Task.checkCancellation()
@@ -423,14 +432,24 @@ final class Workspace {
                     translationProgress = only == nil ? "翻译中  \(count.translated) / \(count.total) 段" : "正在翻译选段…"
                     let values = try await batch.translate(using: connection, title: paper.title, pages: pages)
                     missing += batch.apply(values, to: &pages)
-                    let snapshot = pages, store = files
-                    try await Task.detached { try store.saveReflow(snapshot, for: paper.id) }.value
-                    if reader.paperID == paper.id { reader.pages = pages }
-                    updatePaper(paper.id) { $0.reflow = ReflowSummary(pages) }
+                    try await persist(pages)
                 }
-                if missing > 0 {
-                    self.error = only == nil ? "有 \(missing) 段译文未通过检查，已保留其余译文。选择“继续翻译全文”可补译缺失段落。"
-                        : "这段译文未通过检查，已保留原有内容。"
+                let total = visuals.reduce(0) { $0 + $1.positions.count }
+                var completed = 0, unread = 0
+                for job in visuals {
+                    try Task.checkCancellation()
+                    translationProgress = "图表与公式  \(completed) / \(total)"
+                    let results = try await job.translate(using: connection, paper: paper, files: files, pages: pages)
+                    try Task.checkCancellation()
+                    for (pos, value) in zip(job.positions, results) {
+                        if let value { pages[pos.page][pos.block].visual = value }
+                        else { unread += 1 }
+                    }
+                    completed += job.positions.count
+                    try await persist(pages)
+                }
+                if missing + unread > 0 {
+                    self.error = "有 \(missing + unread) 处未能完成，已保留原文与已完成的内容。可在「全文翻译」菜单中继续。"
                 }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }

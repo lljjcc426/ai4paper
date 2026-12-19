@@ -66,7 +66,10 @@ final class ReaderState {
             bilingual = true
             if quote.translated == true || style == .chinese { style = .parallel }
             let blocks = pages.indices.contains(quote.page-1) ? pages[quote.page-1] : []
-            let match = blocks.firstIndex { ($0.translation ?? "").contains(quote.text) || $0.original.contains(quote.text) }
+            let match = blocks.firstIndex { block in
+                if let box = quote.imageBox { return block.box == box }
+                return (block.translation ?? "").contains(quote.text) || block.original.contains(quote.text)
+            }
             paragraphTarget = match ?? index
             jump += 1
             return

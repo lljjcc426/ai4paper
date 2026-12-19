@@ -69,6 +69,12 @@ enum Reflow {
                     blocks.insert(visual, at: pos)
                 }
             }
+            // Even without a vision model the printed expression has a selectable text fallback.
+            for j in blocks.indices where blocks[j].role == .formula {
+                if let box = blocks[j].box {
+                    blocks[j].formulaText = page.selection(for: box)?.string?.trimmed
+                }
+            }
             pages.append(blocks)
         }
         joinContinuations(&pages)
@@ -82,6 +88,12 @@ enum Reflow {
         }
         // Match the final paragraphs, including text continued from another column or page.
         for p in pages.indices where old.indices.contains(p) && !paper.isExample {
+            for j in pages[p].indices where pages[p][j].isVisual {
+                let region = pages[p][j]
+                pages[p][j].visual = old[p].first {
+                    $0.role == region.role && $0.box == region.box && $0.equationNumber == region.equationNumber
+                }?.visual
+            }
             let translations = Dictionary(old[p].compactMap { item in
                 item.translation.map { (item.original.oneLine, $0) }
             }, uniquingKeysWith: { a, _ in a })
@@ -104,6 +116,8 @@ enum Reflow {
             for i in pages[p].indices where pages[p][i].translatable {
                 pages[p][i].original = pages[p][i].original
                     .replacing(#/\b([A-Za-z]{2,}) +_(?=[A-Za-z]{2,}\()/#) { String($0.1) + "_" }
+                    .replacing(#/([Α-ωϵ])(?=(?:is|of|in|to|at|as|by|on|and|denotes|represents|controls|for|with)\b)/#) { String($0.1) + " " }
+                    .replacing(#/([a-z]{2,})(?=\^\{[†‡∗*]\}[A-Z])/#) { String($0.1) + " " }
                 var text = pages[p][i].original
                 guard text.contains("_{") || text.contains("^{") else { continue }
                 text = text.replacing(#/(\^\{[a-z]+)\}\s+([a-z])\s+_\s+_\{/#) { String($0.1) + "_" + String($0.2) + "}_{" }
@@ -116,7 +130,8 @@ enum Reflow {
                     return known.contains(full) ? full : String(match.output.0)
                 }
                 pages[p][i].original = text.replacing(#/\} +(?=[,.:;)])/#, with: "}")
-                    .replacing(#/\}(?=[a-z]{3,}\b)/#, with: "} ")
+                    .replacing(#/\}(?=(?:[a-z]{3,}|is|of|at|as|by|in|to|on)\b)/#, with: "} ")
+                    .replacing(#/(\^\{[†‡∗*]\})(?=[A-Z])/#) { String($0.1) + " " }
                     .replacing(#/\b([A-Z]) +(?=\^\{)/#) { String($0.1) }
                     .replacing(#/([a-z]{3,})\((?=[A-Z][_^]\{)/#) { String($0.1) + " (" }
                     .replacing(#/\)\.(?=[A-Z][a-z])/#, with: "). ")
@@ -128,10 +143,13 @@ enum Reflow {
 
     static func joinContinuations(_ pages: inout [[Paragraph]]) {
         let floats: Set<Role?> = [.figure, .table, .caption, .tableRow]
-        // A floating figure or table may interrupt one sentence on the same page.
+        // A floating figure, table or author note can interrupt a sentence.
+        func floating(_ block: Paragraph) -> Bool {
+            floats.contains(block.role) || (block.role == .body && block.original.contains(#/^\^\{[†‡∗*]\}\s*[A-Z]/#))
+        }
         for p in pages.indices {
             var following: Int?
-            for j in pages[p].indices.reversed() where !floats.contains(pages[p][j].role) {
+            for j in pages[p].indices.reversed() where !floating(pages[p][j]) {
                 if let k = following, k > j + 1, let merged = joined(pages[p][j], pages[p][k]) {
                     pages[p][j] = merged
                     pages[p].remove(at: k)
@@ -140,10 +158,10 @@ enum Reflow {
             }
         }
         for i in pages.indices.dropFirst().reversed() {
-            guard let k = pages[i].firstIndex(where: { !floats.contains($0.role) }) else { continue }
+            guard let k = pages[i].firstIndex(where: { !floating($0) }) else { continue }
             var p = i-1
-            while p > 0 && pages[p].allSatisfy({ floats.contains($0.role) }) { p -= 1 }
-            guard let j = pages[p].lastIndex(where: { !floats.contains($0.role) }) else { continue }
+            while p > 0 && pages[p].allSatisfy(floating) { p -= 1 }
+            guard let j = pages[p].lastIndex(where: { !floating($0) }) else { continue }
             let previous = pages[p][j], first = pages[i][k]
             let continuedEntry = previous.role == .reference && first.role == .reference &&
                 !first.original.contains(#/^(?:\[\d+\]|\d+\.)\s/#) &&

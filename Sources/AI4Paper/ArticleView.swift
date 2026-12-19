@@ -33,13 +33,19 @@ struct ArticleView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> WKWebView {
+        makeReader(coordinator: context.coordinator)
+    }
+
+    func makeReader(coordinator: Coordinator) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(context.coordinator, name: "reader")
+        config.userContentController.add(coordinator, name: "reader")
         let web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = context.coordinator
+        web.navigationDelegate = coordinator
         reader.article = web
         do {
+            let math = try String(contentsOf: Assets.url("katex.min.js"), encoding: .utf8)
+            config.userContentController.addUserScript(WKUserScript(source: math, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             let template = try String(contentsOf: Assets.url("Article.html"), encoding: .utf8)
             web.loadHTMLString(template, baseURL: nil)
         } catch { workspace.error = error.localizedDescription }
@@ -59,6 +65,7 @@ struct ArticleView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
+        coordinator.owner.workspace.articleDrag = nil
         web.configuration.userContentController.removeScriptMessageHandler(forName: "reader")
         web.navigationDelegate = nil
         if coordinator.owner.reader.article === web { coordinator.owner.reader.article = nil }
@@ -99,6 +106,7 @@ struct ArticleView: NSViewRepresentable {
             let w = owner.workspace, reader = owner.reader, paper = owner.paper
             guard w.reader === reader, reader.bilingual, let web = message.webView, web === reader.article,
                   let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+            if action == "dragend" { w.articleDrag = nil; return }
             if action == "clear" { w.selection = nil; return }
             if action == "link", let value = body["url"] as? String, let url = URL(string: value),
                ["http", "https"].contains(url.scheme) { NSWorkspace.shared.open(url); return }
@@ -109,13 +117,20 @@ struct ArticleView: NSViewRepresentable {
             let block = reader.pages[p][i]
             var quote = Quote(paperID: paper.id, title: paper.title, page: p+1, endPage: block.endPage ?? (p+1),
                               text: block.original, imageBox: block.box)
+            if block.isVisual {
+                quote.paragraph = i
+                if let latex = block.visual?.latex {
+                    quote.text = latex
+                }
+            }
             switch action {
-            case "selection":
+            case "selection", "drag":
                 quote.text = body["text"] as? String ?? ""
                 quote.paragraph = i
                 quote.translated = body["translated"] as? Bool
                 quote.endPage = max(quote.endPage, (body["end"] as? Int ?? p)+1)
                 w.selection = quote
+                if action == "drag" { w.articleDrag = quote }
             case "image":
                 let store = w.files, picture = quote
                 Task { [weak web] in

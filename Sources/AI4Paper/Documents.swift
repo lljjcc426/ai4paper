@@ -63,6 +63,9 @@ struct Paragraph: Codable, Equatable {
     var box: CGRect?
     var endPage: Int?
     var equationNumber: String?
+    var visual: VisualContent?
+    var formulaText: String?
+    var isVisual: Bool { box != nil && (role == .figure || role == .table || role == .formula) }
     var translatable: Bool { box == nil && role != .author && !original.isEmpty }
 }
 
