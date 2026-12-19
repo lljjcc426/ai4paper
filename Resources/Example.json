@@ -1,0 +1,70 @@
+[
+  [
+    {
+      "original": "What Gets Lost in Average Pooling?",
+      "translation": "平均池化丢失了什么？"
+    },
+    {
+      "original": "A two-grid thought experiment",
+      "translation": "用两个网格做一次思想实验"
+    },
+    {
+      "original": "Abstract",
+      "translation": "摘要"
+    },
+    {
+      "original": "A single number can summarize how strongly a feature responds across an image. Can that number also tell us where the feature appeared? We construct two feature maps that differ at every position yet have exactly the same spatial average.",
+      "translation": "一个数可以概括某个特征在整张图像上的响应强度。它还能告诉我们特征出现在哪里吗？我们构造了两张特征图，两者在每个位置上的取值都不同，空间平均值却完全相同。"
+    },
+    {
+      "original": "Figure 1. Dark cells are 1 and light cells are 0. Both maps have eight of each.",
+      "translation": "图 1　深色格子的值为 1，浅色格子的值为 0。每张图都各有八个深色格子和八个浅色格子。"
+    },
+    {
+      "original": "1   A collision in the representation",
+      "translation": "1　两种输入得到同一个表示"
+    },
+    {
+      "original": "Consider a 4 by 4 checkerboard. In map A the top-left cell is active. In map B every cell is inverted. The mean is 8 / 16 = 0.5 in both cases. Once only the mean is kept, a reader cannot determine which map produced it.",
+      "translation": "想象一个 4 × 4 的棋盘。图 A 左上角的格子处于激活状态，图 B 则把所有格子的状态反转。两张图的平均值都是 8 / 16 = 0.5。只保留平均值后，就无法判断输入是哪张图。"
+    },
+    {
+      "original": "The answer depends on the question. Counting active cells is still possible if we know the grid size. Locating the active cells requires more information.",
+      "translation": "能否回答取决于具体问题。已知网格大小时，仍能推算激活了多少个格子。要定位这些格子，还需要额外信息。"
+    }
+  ],
+  [
+    {
+      "original": "2   Can a better reader recover the detail?",
+      "translation": "2　更强的读取器能找回细节吗？"
+    },
+    {
+      "original": "Suppose the input is map A or map B with equal probability. A classifier receives only the spatial mean and must predict whether the top-left cell is active. The input to the classifier is always 0.5, but the correct label changes with the map.",
+      "translation": "假设图 A 和图 B 出现的概率相同。分类器只能拿到空间平均值，它需要预测左上角的格子是否激活。分类器收到的输入永远是 0.5，正确标签却随输入图而变。"
+    },
+    {
+      "original": "No decision rule using only that number can exceed 50% expected accuracy on this balanced pair. A larger classifier cannot recover the missing bit. The limitation follows directly from the identical inputs.",
+      "translation": "在这个均衡的二选一问题中，只依赖该数值的决策规则，其期望准确率最多为 50%。增大分类器也无法恢复丢失的那一比特信息。这个上限来自完全相同的输入。"
+    },
+    {
+      "original": "3   A simple control",
+      "translation": "3　一个简单的对照"
+    },
+    {
+      "original": "Now give the reader the original grid with position labels. Reading the first cell is enough to answer the same question perfectly. If a learned reader still fails on the full grid, we should check the training procedure and the way the reader uses position.",
+      "translation": "现在让读取器拿到带有位置标记的原始网格。只看第一个格子就能完全答对同一问题。如果训练出的读取器面对完整网格仍然失败，就值得检查训练过程和它利用位置的方式。"
+    },
+    {
+      "original": "4   Limits of the example",
+      "translation": "4　例子的适用范围"
+    },
+    {
+      "original": "This construction concerns averaging a fixed, single-channel grid. A learned encoder could first encode positions into different channels. In that case the average of each channel might retain useful spatial cues.",
+      "translation": "这里讨论的是对固定的单通道网格求平均。训练得到的编码器可以预先把位置信息写进不同通道。此时，各通道的均值仍可能保留有用的空间线索。"
+    },
+    {
+      "original": "To test a real encoder, hold the task and data constant and compare what can be decoded before and after pooling. A weak result with one reader alone cannot prove that the information is absent.",
+      "translation": "测试真实编码器时，可以固定任务和数据，对比池化前后能解码出什么。仅凭一个读取器表现不佳，无法证明信息已经丢失。"
+    }
+  ]
+]

@@ -1,0 +1,206 @@
+import SwiftUI
+
+struct EditPanel: View {
+    let item: EditTarget
+    @Environment(Workspace.self) private var w
+    @Environment(\.dismiss) private var dismiss
+    @LocalState private var name = ""
+    @LocalState private var authors = ""
+    @LocalState private var folderID: UUID?
+    var title: String {
+        switch item {
+        case .newFolder: return "新建文件夹"
+        case .folder: return "重命名文件夹"
+        case .paper: return "编辑题录"
+        case .chat: return "重命名对话"
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 17) {
+            Text(title).font(.system(size: 18, weight: .semibold))
+            TextField("名称", text: $name, axis: .vertical).lineLimit(1...4)
+            if case .paper(let paper) = item {
+                TextField("作者", text: $authors)
+                Picker("文件夹", selection: $folderID) {
+                    Text("未分类").tag(nil as UUID?)
+                    ForEach(w.library.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
+                }
+                Text(paper.filename).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    switch item {
+                    case .newFolder:
+                        let folder = Folder(name: name.trimmed)
+                        w.library.folders.append(folder)
+                        w.shelf = .folder(folder.id)
+                    case .folder(let folder):
+                        if let i = w.library.folders.firstIndex(where: { $0.id == folder.id }) { w.library.folders[i].name = name.trimmed }
+                    case .paper(let paper):
+                        w.updatePaper(paper.id) { $0.title = name.trimmed; $0.authors = authors.trimmed; $0.folder = folderID }
+                    case .chat(let chat):
+                        if let i = w.library.chats.firstIndex(where: { $0.id == chat.id }) { w.library.chats[i].name = name.trimmed }
+                    }
+                    w.save()
+                    dismiss()
+                }.disabled(name.trimmed.isEmpty).keyboardShortcut(.defaultAction)
+            }
+        }.textFieldStyle(.roundedBorder).padding(24).frame(width: 410)
+        .onAppear {
+            switch item {
+            case .newFolder: break
+            case .folder(let folder): name = folder.name
+            case .paper(let paper): name = paper.title; authors = paper.authors; folderID = paper.folder
+            case .chat(let chat): name = chat.title
+            }
+        }
+    }
+}
+
+struct ModelPanel: View {
+    @Environment(Workspace.self) private var w
+    @Environment(\.dismiss) private var dismiss
+    @LocalState private var connection = Provider.chatGPT.preset
+    @LocalState private var key = ""
+    @LocalState private var status = ""
+    @LocalState private var failed = false
+    @LocalState private var action: Task<Void, Never>?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Mark(size: 26)
+                Text("模型设置").font(.system(size: 17, weight: .semibold))
+                Spacer()
+                IconButton("xmark", "关闭", size: 12) { dismiss() }
+            }.padding(.horizontal, 22).frame(height: 64)
+            Divider()
+            HStack(alignment: .top, spacing: 0) {
+                VStack(spacing: 4) {
+                    ForEach(Provider.allCases) { provider in
+                        let selected = connection.provider == provider
+                        Button { load(provider) } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: provider == .chatGPT ? "person.crop.circle" : "key.horizontal")
+                                    .frame(width: 17)
+                                Text(provider.rawValue).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                Spacer()
+                                if provider == w.library.provider { Image(systemName: "checkmark").font(.system(size: 11)) }
+                            }
+                            .foregroundStyle(selected ? Color.inkBlue : Color.primary)
+                            .padding(.horizontal, 11).frame(height: 35)
+                            .background(selected ? Color.inkBlue.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                        }.buttonStyle(HoverButton()).disabled(action != nil)
+                    }
+                    Spacer()
+                }.padding(13).frame(width: 184).background(Color.rail)
+                Divider()
+                VStack(alignment: .leading, spacing: 14) {
+                    if connection.provider == .chatGPT {
+                        Text("使用 ChatGPT 订阅").font(.system(size: 17, weight: .semibold))
+                        Text("通过本机 Codex CLI 使用 ChatGPT 的 Codex 额度。登录在浏览器完成，AI4Paper 不读取账号令牌。")
+                            .foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                        if let path = Codex.path {
+                            HStack {
+                                Circle().fill(w.loginState == true ? Color.green : Color.orange).frame(width: 8, height: 8)
+                                Text(w.loginState == true ? "ChatGPT 已登录" : "尚未连接 ChatGPT")
+                                Spacer()
+                                if w.loginState == true { Button("刷新状态") { checkLogin() } }
+                                else { Button("登录 ChatGPT") { checkLogin(launch: true) } }
+                            }.disabled(action != nil)
+                            Text(path).font(.caption).lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary).textSelection(.enabled)
+                        } else {
+                            Link("安装 Codex CLI 后重新打开设置", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
+                        }
+                        field("模型 ID（可选）") { TextField("使用 Codex 默认模型", text: $connection.model) }
+                    } else {
+                        Text(connection.provider == .anthropic ? "Anthropic Messages" : "OpenAI 兼容接口")
+                            .font(.system(size: 17, weight: .semibold))
+                        field("服务地址") {
+                            TextField("https://…/v1", text: $connection.base)
+                                .onChange(of: connection.base) { old, new in
+                                    if old != new { readKey() }
+                                }
+                        }
+                        field("模型 ID") { TextField("输入服务商提供的模型 ID", text: $connection.model) }
+                        field("API Key") { SecureField(connection.provider == .custom ? "本机服务可留空" : "只保存在 macOS 钥匙串", text: $key) }
+                        Text("发送与翻译会将相关文字传给所选服务，按供应商规则计费。修改地址后需单独配置密钥。")
+                            .font(.caption).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    if !status.isEmpty {
+                        Text(status).lineLimit(3).foregroundStyle(failed ? Color.red : Color.secondary)
+                            .font(.system(size: 12)).textSelection(.enabled)
+                    }
+                }.padding(24).textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 360)
+            Divider()
+            HStack(spacing: 12) {
+                if action != nil {
+                    ProgressView().controlSize(.small)
+                    Button("停止") { action?.cancel() }
+                } else {
+                    Button("测试连接") { test() }.help("向模型发送一条简短测试消息，可能使用额度。")
+                }
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存并使用") {
+                    do {
+                        try connection.validate()
+                        if connection.provider != .chatGPT { try KeyStore.save(key.trimmed, account: connection.account) }
+                        w.library.settings[connection.provider.id] = connection
+                        w.library.provider = connection.provider
+                        w.save()
+                        dismiss()
+                    } catch { failed = true; status = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction).disabled(action != nil)
+            }.padding(.horizontal, 22).frame(height: 60)
+        }
+        .frame(width: 668)
+        .onAppear { load(w.library.provider) }
+        .onDisappear { action?.cancel() }
+    }
+
+    private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.system(size: 12, weight: .medium))
+            content()
+        }
+    }
+
+    private func load(_ provider: Provider) {
+        connection = w.library.connection(for: provider)
+        failed = false
+        status = ""
+        readKey()
+    }
+    private func readKey() {
+        key = ""
+        if connection.provider == .chatGPT { return }
+        do { key = try KeyStore.read(connection.account) }
+        catch { failed = true; status = error.localizedDescription }
+    }
+    private func checkLogin(launch: Bool = false) {
+        status = launch ? "请在浏览器中完成登录。" : "正在读取登录状态…"
+        failed = false
+        action = Task {
+            defer { action = nil }
+            do { w.loginState = try await Codex.login(launch: launch); status = "" }
+            catch { failed = true; status = error.localizedDescription }
+        }
+    }
+    private func test() {
+        failed = false
+        status = "正在测试连接…"
+        action = Task {
+            defer { action = nil }
+            do {
+                _ = try await connection.answer(system: "Reply briefly without using tools.", prompt: "只回复 OK", testKey: key.trimmed)
+                status = "连接成功，已收到模型回复。"
+            } catch { failed = true; status = Task.isCancelled ? "已停止" : error.localizedDescription }
+        }
+    }
+}
