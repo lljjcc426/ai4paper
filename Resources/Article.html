@@ -20,6 +20,15 @@ article{width:min(calc(100% - 76px),var(--width));margin:auto}
 .reference{font-size:.85em;line-height:1.45;margin:0 0 1em;padding-left:1.85em}
 .reference .source,.reference .zh{text-indent:-1.85em}
 .reference .zh{margin-top:.4em}
+.parallel .reference .zh.short{text-indent:0}
+.parallel .repeated{display:none}
+.tableRow{font-size:.9em;line-height:1.46;margin:0;padding:.84em .3em;border-bottom:1px solid var(--edge)}
+.tableRow .zh{margin-top:.48em}
+.tableRow.group{font-weight:600;background:color-mix(in srgb,var(--link) 5%,var(--page))}
+.tableRow .retranslate{top:.85em}
+.tableRow:not(:has(+.tableRow)){margin-bottom:1.7em}
+.tableRow b{font-weight:600}
+.eyebrow{font-weight:600;margin-top:1.5em;margin-bottom:.65em}
 .list-item{padding-left:1.1em;margin-bottom:.72em}
 .list-item>.source,.list-item>.zh{text-indent:-1.1em}
 .indices{display:inline-grid;vertical-align:middle;line-height:1.06;margin:0 .08em 0 .04em;align-items:start}
@@ -106,8 +115,10 @@ const back=document.getElementById('return')
 function navigate(a,kind,number){
   const origin=a.closest('.block')
   const local=document.getElementById(kind+'-'+origin.dataset.part+'-'+number)
-  // The supplement may point back to a figure in the main article.
-  const entry=(local||document.getElementById(kind+'-0-'+number))?.closest('.block')
+  // Some papers continue numbering across appendices. Others restart at 1.
+  const fallback=document.getElementById(kind+'-0-'+number)
+  const elsewhere=!local && !fallback && article.querySelectorAll('[id^="'+kind+'-"][id$="-'+number+'"]')
+  const entry=(local||fallback||(elsewhere.length===1?elsewhere[0]:null))?.closest('.block')
   if(!entry)return
   const media=kind==='figure'?entry.previousElementSibling:kind==='table'?entry.nextElementSibling:null
   const target=media?.classList.contains('media')?media:entry
@@ -135,7 +146,7 @@ function addMath(el,part){
   math.append(indices);el.append(math)
 }
 function addText(el,text){
-  const parts=text.split(/(https?:\/\/[^\s，。；）]+|\[[0-9,，、 –-]+\]|(?:(?<![a-zA-Z])[A-Za-zΑ-ω]\p{M}*)?(?:[_^]\{(?:[^{}]|\{[^{}]*\})+\}){1,2}|(?:\bFig(?:ure)?\.?|\bTable|图|表)\s*S?\d+(?!\d))/gu)
+  const parts=text.split(/(https?:\/\/[^\s，。；）]*[^\s，。；）.,;:]|\[[0-9,，、 –-]+\]|(?:(?<![a-zA-Z])[A-Za-zΑ-ω]\p{M}*)?(?:[_^]\{(?:[^{}]|\{[^{}]*\})+\}){1,2}|(?:\bFig(?:ure)?\.?|\bTable|图|表)\s*S?\d+(?!\d))/gu)
   parts.forEach((part,i)=>{
     if(i%2===0) el.append(document.createTextNode(part))
     else if(part.startsWith('http')){
@@ -158,7 +169,9 @@ function addText(el,text){
 }
 function textBlock(el,text,role){
   el.replaceChildren()
-  const lead=role==='caption'?text.match(/^(?:Fig(?:ure)?\.?|Table|[图表])\s*S?\d+[:.：]?/i)
+  const lead=role==='tableRow'?text.match(/^.{1,88}?(?=\s*[—–]\s*)/u)
+      :role==='body'&&/^[♦■⋆◆▪]/u.test(text)?text.match(/^[♦■⋆◆▪].{2,90}?(?:\.(?=\s|$)|。)/u)
+      :role==='caption'?text.match(/^(?:Fig(?:ure)?\.?|Table|[图表])\s*S?\d+[:.：]?/i)
       :text.match(/^(?:Abstract\b[.:]?|Keywords?\b[:.]?|摘要[。.:：]?|关键词[:：]?|[A-Z][a-zA-Z -]{2,38}\.(?= [A-Z])|[\p{Script=Han}]{2,10}。(?=.{22}))/u)
   if(lead){el.append(make('b','',lead[0]));text=text.slice(lead[0].length)}
   // Highlight a matching sentence, leaving the paper and translation strings untouched.
@@ -167,6 +180,31 @@ function textBlock(el,text,role){
   addText(el,text.slice(0,key.index))
   const mark=make('mark',/outperform|results|achieve|优于|结果表明|显著提高/i.test(key[0])?'result':'')
   addText(mark,key[0]);el.append(mark);addText(el,text.slice(key.index+key[0].length))
+}
+// Keep the full citation in Chinese-only mode. In parallel mode the
+// unchanged author list and journal are already visible above the title.
+function translatedBlock(el,item){
+  const {role,original,translation}=item
+  el.classList.toggle('repeated',translation===original)
+  if(role==='reference'){
+    const prefix=original.match(/^(?:\d+\. .+?:\s+|\[\d+\] .+?\p{L}{2}\.\s+|.+?\.\s+(?:19|20)\d\d[a-z]?\.\s+)/u)?.[0]
+    const short=!!prefix && translation.startsWith(prefix) && translation!==original
+    el.classList.toggle('short',short)
+    if(short){
+      let title=translation.slice(prefix.length)
+      const suffix=title.match(/[.,!?]\s+(?=[A-Z]|arXiv|preprint|https?:|(?:19|20)\d\d\.).*$/u)?.[0]
+      const tail=suffix&&original.endsWith(suffix)?suffix:''
+      if(tail)title=title.slice(0,-tail.length)
+      el.replaceChildren(make('span','repeated',prefix))
+      addText(el,title)
+      if(tail){
+        const venue=make('span','repeated')
+        addText(venue,tail);el.append(venue)
+      }
+      return
+    }
+  }
+  textBlock(el,translation,role)
 }
 function button(text,action,cb){
   const b=make('button','',text)
@@ -203,7 +241,9 @@ function build(data){
         el.append(make('summary','','Author'),names)
       }else{
         const source=make('div','source')
-        const citation=references && item.original.match(/^\[?(\d+)[.\]]\s*/)
+        if(role==='tableRow'&&!item.original.includes(' — '))el.classList.add('group')
+        if(role==='body'&&/^[♦■⋆◆▪][^.]{2,80}\.$/u.test(item.original))el.classList.add('eyebrow')
+        const citation=(references||role==='reference') && item.original.match(/^\[?(\d+)[.\]]\s*/)
         if(citation){
           el.classList.add('reference')
           source.id='reference-'+part+'-'+citation[1]
@@ -234,7 +274,7 @@ function update(data,settings){
     const {el,p,i,role,action}=block,t=data[p][i].translation
     const previous=el.querySelector('.zh')
     if(t && block.last!==t){
-      const translated=previous||make('div','zh');translated.lang='zh-CN';textBlock(translated,t,role)
+      const translated=previous||make('div','zh');translated.lang='zh-CN';translatedBlock(translated,data[p][i])
       if(!previous)el.insertBefore(translated,action)
       el.classList.add('paired');block.last=t
     }
@@ -285,6 +325,7 @@ document.addEventListener('selectionchange',()=>{
   const block=start.closest('.block');if(!block)return
   const copy=range.cloneContents()
   copy.querySelectorAll('button').forEach(b=>b.remove())
+  if(document.body.classList.contains('parallel'))copy.querySelectorAll('.repeated').forEach(n=>n.remove())
   if(document.body.classList.contains('original'))copy.querySelectorAll('.zh').forEach(n=>n.remove())
   if(document.body.classList.contains('chinese'))copy.querySelectorAll('.paired .source').forEach(n=>n.remove())
   copy.querySelectorAll('[data-notation]').forEach(node=>node.replaceWith(node.dataset.notation))

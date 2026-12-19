@@ -361,17 +361,26 @@ final class Workspace {
         saveSoon()
     }
 
-    func prepareArticle(_ paper: Paper) {
+    func prepareArticle(_ paper: Paper, refresh: Bool = false) {
         let id = paper.id
-        guard !reader.layoutReady, layouts[id] == nil else { return }
+        guard reader.paperID == id, layouts[id] == nil, translating != id,
+              refresh || !reader.layoutReady else { return }
+        let previous = refresh ? reader.pages : nil
         let store = files
+        if refresh {
+            selection = nil
+            reader.layoutReady = false
+        }
         layoutProgress[id] = 0
         layouts[id] = Task {
             defer { layouts[id] = nil; layoutProgress[id] = nil }
             do {
                 let pages = try await Task.detached(priority: .userInitiated) {
-                    let result = try await Reflow.build(paper, files: store) { number in
+                    let result = try await Reflow.build(paper, files: store, reusing: previous) { number in
                         await MainActor.run { self.layoutProgress[id] = number }
+                    }
+                    if let previous, ReflowSummary(previous).translated > ReflowSummary(result).translated {
+                        try JSONEncoder().encode(previous).write(to: store.url(id, type: "previous.reflow.json"), options: .atomic)
                     }
                     try store.saveReflow(result, for: id)
                     return result
@@ -382,7 +391,10 @@ final class Workspace {
                 }
                 updatePaper(id) { $0.reflow = ReflowSummary(pages) }
             } catch {
-                if reader.paperID == id { reader.bilingual = false }
+                if reader.paperID == id {
+                    reader.layoutReady = previous != nil
+                    if previous == nil { reader.bilingual = false }
+                }
                 self.error = "重排失败。\(error.localizedDescription)"
             }
         }
@@ -400,18 +412,24 @@ final class Workspace {
         translationTask = Task {
             defer { translating = nil; translationProgress = ""; translationTask = nil }
             do {
+                var missing = 0
                 for batch in batches {
                     try Task.checkCancellation()
                     let count = ReflowSummary(pages)
                     translationProgress = only == nil ? "翻译中  \(count.translated) / \(count.total) 段" : "正在翻译选段…"
                     let values = try await batch.translate(using: connection, title: paper.title, pages: pages)
-                    for (index, pos) in batch.positions.enumerated() {
+                    missing += batch.positions.count - values.count
+                    for (index, pos) in batch.positions.enumerated() where values[index] != nil {
                         pages[pos.page][pos.block].translation = values[index]
                     }
                     let snapshot = pages, store = files
                     try await Task.detached { try store.saveReflow(snapshot, for: paper.id) }.value
                     if reader.paperID == paper.id { reader.pages = pages }
                     updatePaper(paper.id) { $0.reflow = ReflowSummary(pages) }
+                }
+                if missing > 0 {
+                    self.error = only == nil ? "有 \(missing) 段译文未通过检查，已保留其余译文。选择“继续翻译全文”可补译缺失段落。"
+                        : "这段译文未通过检查，已保留原有内容。"
                 }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }

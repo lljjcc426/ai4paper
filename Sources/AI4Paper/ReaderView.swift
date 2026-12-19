@@ -7,6 +7,7 @@ struct ReaderView: View {
     let paper: Paper
     @Bindable var reader: ReaderState
     @Environment(Workspace.self) private var w
+    @LocalState private var confirmRebuild = false
     @LocalState private var confirmAll = false
     @LocalState private var appearance = false
     @LocalState private var number = ""
@@ -84,11 +85,17 @@ struct ReaderView: View {
             number = ""
             w.saveSoon()
         }
+        .alert("重新识别全文排版？", isPresented: $confirmRebuild) {
+            Button("取消", role: .cancel) {}
+            Button("重新识别") { w.prepareArticle(paper, refresh: true) }
+        } message: {
+            Text("在本机从 PDF 重新识别。原文相同的段落沿用已有译文，拆分或合并的段落可稍后续译。译文减少时会备份上一版。此操作不使用模型额度。")
+        }
         .alert("AI 翻译全文？", isPresented: $confirmAll) {
             Button("取消", role: .cancel) {}
             Button("开始翻译") { w.translate(paper: paper) }
         } message: {
-            Text("将向 \(w.library.connection.label) 发送标题、待译段落、摘要片段和少量前文译法，使用订阅额度或产生 API 费用。译文会逐批显示在全文里，保存在书库原论文下。可随时停止并续译。")
+            Text("将向 \(w.library.connection.label) 发送标题、待译段落、摘要片段、章节和少量前文译法，使用订阅额度或产生 API 费用。遗漏的段落或数字、引文不匹配时会单独重试一次。译文逐批保存在书库原论文下。可随时停止并续译。")
         }
     }
 
@@ -199,6 +206,11 @@ struct ReaderView: View {
                         if reader.style == mode { Label(mode.rawValue, systemImage: "checkmark") }
                         else { Text(mode.rawValue) }
                     }.disabled(mode != .original && reader.summary.translated == 0)
+                }
+                if !paper.isExample {
+                    Divider()
+                    Button("重新识别排版…") { confirmRebuild = true }
+                        .disabled(!reader.layoutReady || w.translating == paper.id)
                 }
             } label: { toolLabel("translate", "全文翻译") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()

@@ -1,0 +1,139 @@
+import Foundation
+
+/// Infer columns from prose, not from the positions of chart labels or table cells.
+struct PageFlow {
+    typealias Line = PDFText.Line
+    let lines: [Line]
+    let column: CGFloat
+    let gutter: CGFloat?
+    let left: CGFloat
+    let right: CGFloat
+
+    init(_ input: [Line], bounds: CGRect) {
+        let mid = bounds.midX
+        let prose = input.filter {
+            $0.text.count >= 30 && $0.box.width > bounds.width * 0.23 && $0.box.height >= 7 &&
+                $0.text.filter(\.isLetter).count > 20
+        }
+        let l = prose.filter { $0.box.maxX < mid - 1 }
+        let r = prose.filter { $0.box.minX > mid + 1 }
+        let split = l.count >= 4 && r.count >= 4
+        gutter = split ? mid : nil
+        left = (split ? l : prose).map(\.box.minX).min() ?? input.map(\.box.minX).min() ?? 0
+        right = r.map(\.box.minX).min() ?? mid
+        let widths = (split ? l + r : prose).map(\.box.width).sorted()
+        column = widths.isEmpty ? bounds.width * 0.7 : widths[widths.count * 3 / 4]
+
+        guard split else { lines = input; return }
+        // A full-width title or figure divides the page into reading bands.
+        // Preserve the PDF's inline order, including superscripts on either side.
+        let spans = input.filter { $0.box.minX < mid - 14 && $0.box.maxX > mid + 14 }
+        let bands = spans.map(\.box.midY).sorted(by: >)
+        func order(_ box: CGRect) -> Int {
+            let band = bands.prefix(while: { $0 > box.midY }).count
+            if box.minX < mid - 14 && box.maxX > mid + 14 { return band * 3 + 2 }
+            return band * 3 + (box.midX < mid ? 0 : 1)
+        }
+        let front = input.firstIndex { $0.text.contains(#/(?i)^(abstract|摘要)\b/#) } ?? 0
+        lines = input.prefix(front) + input.dropFirst(front).sorted { order($0.box) < order($1.box) }
+    }
+
+    func startX(_ line: Line) -> CGFloat {
+        if let gutter, line.box.midX > gutter { return right }
+        return left
+    }
+
+    /// A wrapped heading usually has the same type size on both lines and a
+    /// wider gap before the following paragraph. A numbered list can also wrap.
+    static func unrollHeadings(_ lines: [Line]) -> [Line] {
+        var result = [Line]()
+        for i in lines.indices {
+            let next = lines[i]
+            if let last = result.last, i+1 < lines.count,
+               last.text.contains(#/^(?:[A-Z]|\d{1,2})(?:\.\d+)*\.? [A-Z]/#),
+               last.text.count < 110, !last.text.contains(#/[.!?:;]$/#),
+               !next.text.contains(#/^(?:[A-Z]|\d+)(?:\.\d+)*\.? [A-Z]/#),
+               abs(last.box.height-next.box.height) < last.box.height * 0.1,
+               (0.6...1.5).contains((last.box.midY-next.box.midY)/last.box.height),
+               next.box.minX > last.box.minX + last.box.height * 0.5,
+               next.box.width < last.box.width * 0.84,
+               next.box.midY-lines[i+1].box.midY > 1.27 * next.box.height {
+                result[result.count-1].text += " " + next.text
+            } else { result.append(next) }
+        }
+        return result
+    }
+}
+
+extension Reflow {
+    static func cellText(_ parts: [String]) -> String {
+        parts.reduce("") { str, part in
+            if str.hasSuffix("-"), part.first?.isLowercase == true { return String(str.dropLast()) + part }
+            return str.isEmpty ? part : str + " " + part
+        }
+    }
+
+    /// When a page contains a text table, Vision may return two
+    /// independent text columns. Recover its rows from aligned starts instead.
+    static func textTable(_ cells: [Line], bounds: CGRect) -> (CGRect, [Paragraph])? {
+        guard cells.count >= 10 else { return nil }
+        let columns = Dictionary(grouping: cells, by: { Int(($0.box.minX / 4).rounded()) })
+        // Choose two distinct columns. Indented lists inside the answer
+        // column can otherwise have more repeated starts than the row IDs.
+        let starts = columns.values.filter { $0.count >= 4 }.sorted { $0.count > $1.count }.map { $0[0].box.minX }
+        guard let main = starts.first, let other = starts.first(where: { abs($0-main) > bounds.width * 0.07 }) else { return nil }
+        let left = min(main, other)
+        let right = starts.filter { abs($0 - max(main, other)) < bounds.width * 0.04 }.min() ?? max(main, other)
+        let ordered = cells.sorted { $0.box.midY > $1.box.midY }
+        let lhs = ordered.filter { $0.box.minX >= left-4 && $0.box.minX < right-4 }
+        let rhs = ordered.filter { $0.box.minX >= right-4 }
+        guard rhs.filter({ $0.text.count > 30 }).count >= 4,
+              lhs.filter({ $0.box.maxX > right+4 }).count <= lhs.count / 2 else { return nil }
+        let anchors = lhs.filter { l in
+            guard let i = rhs.firstIndex(where: { abs($0.box.midY - l.box.midY) < 3 }) else { return false }
+            // Two wrapped cells on the same baseline need not start a new row.
+            if i > 0, rhs[i-1].box.midY - rhs[i].box.midY < l.box.height * 1.18,
+               !rhs[i-1].text.contains(#/[.?!。]$/#), !rhs[i].text.contains(#/^[A-Z"“]/#) { return false }
+            return true
+        }
+        guard anchors.count >= 4 else { return nil }
+        func join(_ parts: [Line]) -> String { cellText(parts.map(\.text)) }
+        // A sparse, merged first column labels groups of subsequent rows.
+        let firstBaseline = anchors[0].box.midY + 3
+        let labels = ordered.filter { $0.box.maxX < left-4 && $0.box.midY <= firstBaseline }
+        var groupStarts = [Int: [Line]]()
+        if !labels.isEmpty {
+            var starts = [0]
+            for i in anchors.indices.dropFirst() {
+                let y = anchors[i].box.midY
+                if let above = rhs.last(where: { $0.box.midY > y + 3 }), above.box.midY - y > 1.28 * above.box.height {
+                    starts.append(i)
+                }
+            }
+            for label in labels {
+                let first = starts.last(where: { anchors[$0].box.midY >= label.box.midY - 3 }) ?? 0
+                groupStarts[first, default: []].append(label)
+            }
+        }
+        var rows = [Paragraph]()
+        // Some PDF generators write the entire header as one text run.
+        let header = ordered.prefix { $0.box.midY > firstBaseline }
+        if !header.isEmpty {
+            rows.append(Paragraph(original: join(Array(header)), role: .tableRow))
+        }
+        for i in anchors.indices {
+            if let group = groupStarts[i] { rows.append(Paragraph(original: join(group), role: .tableRow)) }
+            let top = anchors[i].box.midY + 3
+            let end = i+1 == anchors.count ? -CGFloat.infinity : anchors[i+1].box.midY + 3
+            let inRow: (Line) -> Bool = { $0.box.midY <= top && $0.box.midY > end }
+            let label = lhs.filter(inRow)
+            let detail = rhs.filter(inRow)
+            let nextGroup = label.dropFirst().first { $0.box.midY < (detail.last?.box.midY ?? 0) - 5 && top - $0.box.midY > $0.box.height * 1.45 }
+            let key = join(label.filter { $0.box.midY != nextGroup?.box.midY })
+            rows.append(Paragraph(original: key + " — " + join(detail), role: .tableRow))
+            if let nextGroup { rows.append(Paragraph(original: nextGroup.text, role: .tableRow)) }
+        }
+        let box = cells.reduce(CGRect.null) { $0.union($1.box) }.insetBy(dx: -6, dy: -7).intersection(bounds)
+        return (box, rows)
+    }
+}

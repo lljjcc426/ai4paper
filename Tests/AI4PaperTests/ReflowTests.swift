@@ -35,7 +35,7 @@ import Testing
                   Paragraph(original: "A virtual view", translation: "虚拟视图")],
                  [Paragraph(original: "We use two virtual views.")]]
     let batch = try #require(TranslationBatch.plan(pages).first)
-    #expect(batch.input == ["0": "We use two virtual views."])
+    #expect(batch.sources.map(\.text) == ["We use two virtual views."])
     let instruction = batch.instruction(title: "A study", pages: pages)
     #expect(instruction.contains("虚拟视图") && instruction.contains("我们提出一种模型"))
 }
@@ -98,12 +98,12 @@ import Testing
     ]
     let batches = TranslationBatch.plan(pages, limit: 30)
     #expect(batches.count == 2)
-    #expect(batches.first?.input == ["0": "Introduction", "1": "Figure 1. Example."])
+    #expect(batches.first?.sources.map(\.text) == ["Introduction", "Figure 1. Example."])
     #expect(batches.last?.positions == [.init(page: 1, block: 2)])
     #expect(ReflowSummary(pages).translated == 1)
     #expect(ReflowSummary(pages).total == 4)
     let retry = TranslationBatch.plan(pages, only: .init(page: 0, block: 0))
-    #expect(retry.first?.input == ["0": "An experiment"])
+    #expect(retry.first?.sources.first?.text == "An experiment")
 }
 
 @Test func bylineIsCollapsedAndReferencesDoNotBecomeHeadings() {
@@ -117,7 +117,7 @@ import Testing
                  line("results. Journal of Examples (2026)", y: 467)]
     let result = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
                                title: lines[0].text, number: 1)
-    #expect(result.map(\.role) == [.title, .author, .heading, .body, .heading, .body])
+    #expect(result.map(\.role) == [.title, .author, .heading, .body, .heading, .reference])
     #expect(result[1].original.contains("author@example.org"))
     #expect(result.last?.original.contains("Experimental results.") == true)
 }
@@ -148,5 +148,65 @@ import Testing
     #expect(restored.opened?.reflow?.translated == 1)
     #expect(restored.reader.layoutReady && restored.reader.bilingual && restored.reader.style == .parallel)
     #expect(restored.reader.pages == pages)
+    restored.prepareArticle(paper, refresh: true)
+    while restored.layoutProgress[paper.id] != nil { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(restored.reader.pages[0][0].translation == pages[0][0].translation)
     #expect(try files.read(paper.id) == old)
+}
+
+@Test func twoColumnsAndHangingIndentsSurviveReversePDFOrder() {
+    var lines = [PDFText.Line]()
+    for x: CGFloat in [320, 60] {
+        for i in 0..<4 {
+            let text = i.isMultiple(of: 2) ? "Author \(Int(x)). 2024. An informative study of" : "deep learning in robotics. Proceedings."
+            let box = CGRect(x: x + (i.isMultiple(of: 2) ? 0 : 10), y: 500 - CGFloat(i)*12, width: 190, height: 11)
+            lines.append(.init(text: text, box: box))
+        }
+    }
+    let page = Reflow.layout(lines: lines, bounds: CGRect(x: 0,y: 0,width: 600,height: 800), title: "", number: 5,
+                             previous: Paragraph(original: "Prior work", role: .reference))
+    #expect(page.count == 4)
+    #expect(page.first?.original.hasPrefix("Author 60") == true)
+    #expect(page.last?.original.hasPrefix("Author 320") == true)
+    #expect(page.allSatisfy { $0.role == .reference && $0.original.hasSuffix("Proceedings.") })
+}
+
+@Test func aFigurePageDoesNotInterruptAHyphenatedWord() {
+    var pages = [[Paragraph(original: "under oc-", role: .body)],
+                 [Paragraph(original: "Illustration", role: .figure), Paragraph(original: "Figure 1.", role: .caption)],
+                 [Paragraph(original: "clusion.", role: .body)]]
+    Reflow.joinContinuations(&pages)
+    #expect(pages[0][0].original == "under occlusion.")
+    #expect(pages[0][0].endPage == 3)
+    #expect(pages[1].count == 2)
+}
+
+@Test func glossaryAlignsByBaselineAndRejoinsWrappedCells() throws {
+    var cells = [PDFText.Line]()
+    for i in 0..<5 {
+        let y = CGFloat(600 - 55*i)
+        cells.append(.init(text: "Term \(i)", box: CGRect(x: 50, y: y, width: 50, height: 10)))
+        cells.append(.init(text: "The explanation contains an exam-", box: CGRect(x: 160, y: y, width: 170, height: 10)))
+        cells.append(.init(text: "ple.", box: CGRect(x: 160, y: y-10, width: 20, height: 10)))
+        for j in 2...4 {
+            cells.append(.init(text: "Option", box: CGRect(x: 171, y: y-CGFloat(j)*10, width: 40, height: 10)))
+        }
+    }
+    let (_, rows) = try #require(Reflow.textTable(cells, bounds: CGRect(x: 0, y: 0, width: 600, height: 800)))
+    #expect(rows.count == 5)
+    #expect(rows[1].original == "Term 1 — The explanation contains an example. Option Option Option")
+}
+
+@Test func textRowsFollowTheirTableWhenThePDFEmitsCellsAfterProse() {
+    func line(_ text: String, _ y: CGFloat) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: 110, y: y, width: 220, height: 9))
+    }
+    let box = CGRect(x: 100, y: 540, width: 240, height: 50)
+    let lines = [line("Table 1: Explanation.", 610), line("The discussion follows the table.", 490),
+                 line("Example", 575), line("Category", 562), line("Details", 549)]
+    let row = Paragraph(original: "Example — Category — Details", role: .tableRow)
+    let analysis = PageAnalysis(tables: [box], textRows: [box: [row]])
+    let blocks = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 500, height: 800),
+                               title: "", number: 4, analysis: analysis)
+    #expect(blocks.map(\.role) == [.caption, .table, .tableRow, .body])
 }

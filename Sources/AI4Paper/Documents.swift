@@ -55,7 +55,7 @@ struct ReflowSummary: Codable, Equatable {
 
 struct Paragraph: Codable, Equatable {
     enum Role: String, Codable {
-        case title, author, heading, subheading, body, caption, figure, table, formula
+        case title, author, heading, subheading, body, caption, figure, table, formula, tableRow, reference
     }
     var original: String
     var translation: String?
@@ -245,8 +245,8 @@ enum PDFText {
                 let sameBaseline = abs(dy) < 0.42 * h
                 let columnChange = dy < -0.45 * h || box.maxX < left || box.minX > right + 2 * h
                 let shortEnd = last.box.maxX < right - 0.72 * h && last.text.last.map(".?!。！？:".contains) == true
-                let indent = box.minX > left + 0.85 * h && last.box.minX < left + 0.5 * h
-                let afterHeading = last.text.count < 80 && (last.box.width < box.width * 0.62 ||
+                let indent = box.minX > left + 0.67 * h && last.box.minX < left + 0.5 * h && last.text.contains(#/[.!?。]$/#)
+                let afterHeading = last.text.count < 80 && !last.text.hasPrefix("•") && (last.box.width < box.width * 0.62 ||
                     (last.box.height > 1.14 * box.height && buffer == last.text))
                 let fontChange = abs(box.height - last.box.height) > 0.28 * h
                 let gap = dy > 1.63 * h
