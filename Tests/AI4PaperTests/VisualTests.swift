@@ -52,11 +52,15 @@ import WebKit
     let latex = #"\frac{x_i}{y^2}"#
     let block = Paragraph(original: "公式", role: .formula, box: rect, equationNumber: "1",
                           visual: VisualContent(latex: latex))
+    let aligned = #"\begin{aligned}L&=a+b\\&=\sum_i x_i+\alpha y^2\end{aligned}"#
+    let multiline = Paragraph(original: "公式", role: .formula, box: rect, equationNumber: "2",
+                              visual: VisualContent(latex: aligned))
     w.reader.bilingual = true
-    w.reader.pages = [[Paragraph(original: "Text.", role: .body), block]]
+    w.reader.pages = [[Paragraph(original: "Text.", role: .body), block, multiline]]
     let view = ArticleView(paper: .example, workspace: w, reader: w.reader)
     let coordinator = view.makeCoordinator()
     let web = view.makeReader(coordinator: coordinator)
+    web.setFrameSize(NSSize(width: 760, height: 680))
     defer { ArticleView.dismantleNSView(web, coordinator: coordinator) }
     for _ in 0..<150 where !coordinator.ready { try await Task.sleep(for: .milliseconds(20)) }
     try #require(coordinator.ready)
@@ -96,6 +100,34 @@ import WebKit
         passageSelection().text
         """)
     #expect(indexed as? String == "x_{i}")
+
+    // Exercise pointer endpoints and drag the highlighted area itself, without the handle.
+    let drags = try await web.evaluateJavaScript("""
+        function sweep(math,x1,x2,y){
+          const mouse=(type,x)=>math.dispatchEvent(new MouseEvent(type,{
+            bubbles:true,cancelable:true,clientX:x,clientY:y
+          }))
+          mouse('mousedown',x1)
+          mouse('mousemove',x2)
+          mouse('mouseup',x2)
+          const hit=math.closest('.expression').querySelector('.math-hit')
+          const box=hit.getBoundingClientRect()
+          const target=document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)
+          if(target!==hit)return 'missed selection'
+          const payload=new DataTransfer()
+          target.dispatchEvent(new DragEvent('dragstart',{dataTransfer:payload,bubbles:true}))
+          target.dispatchEvent(new DragEvent('dragend',{bubbles:true}))
+          return payload.getData('text/plain')
+        }
+        const rows=document.querySelectorAll('.expression math')[1]
+        const bounds=rows.getBoundingClientRect(), lastRow=rows.querySelector('mtr:last-child').getBoundingClientRect()
+        const sub=expr.querySelector('msub').getBoundingClientRect()
+        const alpha=Array.from(rows.querySelectorAll('mi')).find(n=>n.textContent==='α').getBoundingClientRect()
+        ;[sweep(rows,bounds.right+2,bounds.left-2,lastRow.top+lastRow.height/2),
+          sweep(expr,sub.left,sub.right,sub.top+sub.height/2),
+          sweep(rows,alpha.left,alpha.right,alpha.top+alpha.height/2)]
+        """)
+    #expect(drags as? [String] == [aligned, "x_{i}", "α"])
 }
 
 @Test func authorFootnotesStayOutsideMathContinuations() {

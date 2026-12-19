@@ -130,7 +130,8 @@ body.original .supplement,body.original .layer,.media.plain .layer,body.chinese 
 .media.formula .plate{max-width:var(--print-width);margin:auto}
 .formula .typeset{display:flex;align-items:center;gap:10px;max-width:100%;min-height:2.3em}
 .expression,.tex,.expression *{-webkit-user-select:text;user-select:text;cursor:text}
-.expression{flex:1;min-width:0;overflow:auto;padding:.42em .18em;line-height:1.45;overscroll-behavior-x:contain}
+.expression .math-hit{position:absolute;cursor:grab;-webkit-user-drag:element;-webkit-user-select:none;user-select:none;background:#a6a4ff35;border-radius:2px}
+.expression{position:relative;flex:1;min-width:0;overflow:auto;padding:.42em .18em;line-height:1.45;overscroll-behavior-x:contain}
 .expression math{font-family:'STIX Two Math','STIXGeneral',math;font-size:1.05em;display:block;margin:0 auto;width:max-content}
 .expression mtd{padding-block:.32em}
 .expression mtable[columnalign="right left"]>mtr>mtd:first-child{text-align:right;padding-right:0}
@@ -309,6 +310,7 @@ function fitFormulas(scope){
     if(width>0 && natural>width)return Math.max(14,parseFloat(getComputedStyle(math).fontSize)*width/natural)
   })
   maths.forEach((math,i)=>{if(sizes[i])math.style.fontSize=sizes[i]+'px'})
+  if(mathHit)positionMathHit()
 }
 window.addEventListener('resize',()=>fitFormulas(article))
 function showFormula(el,item,plate){
@@ -642,6 +644,98 @@ function mathSelection(range,start,end,expr){
   }
   return fragment.textContent.trim()
 }
+// WebKit's native mouse selection can stop at the first MathML token. Resolve
+// the endpoints from actual typeset glyphs, then keep a real DOM selection.
+function formulaGlyphs(expr){
+  const glyphs=[], probe=document.createRange()
+  const walker=document.createTreeWalker(expr.querySelector('math'),NodeFilter.SHOW_TEXT)
+  while(walker.nextNode()){
+    const node=walker.currentNode
+    let offset=0
+    for(const char of node.data){
+      const start=offset
+      offset+=char.length
+      probe.setStart(node,start);probe.setEnd(node,offset)
+      const box=probe.getBoundingClientRect()
+      if(box.width && box.height)glyphs.push({node,start,end:offset,box})
+    }
+  }
+  return glyphs
+}
+function formulaIndex(glyphs,x,y){
+  let best=Infinity, index=0
+  for(const [i,{box}] of glyphs.entries()){
+    const dx=Math.max(0,box.left-x,x-box.right),dy=Math.max(0,box.top-y,y-box.bottom)
+    const distance=dx*dx+dy*dy
+    if(distance<best){
+      best=distance
+      index=x<box.left+box.width/2?i:i+1
+    }
+  }
+  return index
+}
+let mathHit
+function clearMathHit(){
+  mathHit?.remove()
+  mathHit=null
+}
+function positionMathHit(){
+  const expr=mathHit.parentElement, selection=getSelection()
+  if(selection.isCollapsed||!expr.contains(selection.anchorNode))return clearMathHit()
+  const box=selection.getRangeAt(0).getBoundingClientRect(), region=expr.getBoundingClientRect()
+  Object.assign(mathHit.style,{
+    left:(box.left-region.left+expr.scrollLeft)+'px',top:(box.top-region.top+expr.scrollTop)+'px',
+    width:box.width+'px',height:box.height+'px'
+  })
+}
+document.addEventListener('mousedown',event=>{
+  if(event.button!==0||event.ctrlKey||event.target.closest('.math-hit'))return
+  clearMathHit()
+  const expr=event.target.closest('.expression')
+  if(!expr)return
+  const glyphs=formulaGlyphs(expr)
+  if(!glyphs.length)return
+  event.preventDefault()
+  const selection=getSelection(), region=expr.getBoundingClientRect()
+  selection.removeAllRanges()
+  const left=Math.min(...glyphs.map(g=>g.box.left)),right=Math.max(...glyphs.map(g=>g.box.right))
+  const origin=expr.scrollLeft,top=expr.scrollTop
+  const anchor=formulaIndex(glyphs,event.clientX,event.clientY)
+  let from=anchor,to=anchor
+  function extend(e){
+    if(e.clientX>region.right)expr.scrollLeft+=e.clientX-region.right
+    if(e.clientX<region.left)expr.scrollLeft-=region.left-e.clientX
+    const x=e.clientX+expr.scrollLeft-origin
+    // Sweeping across both margins includes shorter rows of an aligned formula.
+    const all=Math.min(event.clientX,x)<=left && Math.max(event.clientX,x)>=right
+    const end=formulaIndex(glyphs,x,e.clientY+expr.scrollTop-top)
+    const a=all?0:Math.min(anchor,end),b=all?glyphs.length:Math.max(anchor,end)
+    if(from===a && to===b)return
+    from=a;to=b
+    selection.removeAllRanges()
+    if(from===to)return
+    const first=glyphs[from], final=glyphs[to-1]
+    const range=document.createRange()
+    range.setStart(first.node,first.start);range.setEnd(final.node,final.end)
+    selection.addRange(range)
+  }
+  function finish(e){
+    document.removeEventListener('mousemove',extend)
+    extend(e)
+    const q=passageSelection()
+    if(!q)return
+    // Give the selected text an immediate drag target. WebKit otherwise starts
+    // a new selection if the pointer moves before the system long-press delay.
+    mathHit=make('span','math-hit')
+    mathHit.draggable=true
+    mathHit.passage=q
+    mathHit.onclick=()=>{selection.removeAllRanges();clearMathHit()}
+    expr.append(mathHit)
+    positionMathHit()
+  }
+  document.addEventListener('mousemove',extend)
+  document.addEventListener('mouseup',finish,{once:true})
+})
 function passageSelection(){
   const s=getSelection()
   if(!s.rangeCount||s.isCollapsed)return
@@ -671,12 +765,13 @@ function passageSelection(){
 }
 document.addEventListener('selectionchange',()=>{
   const passage=passageSelection()
+  if(mathHit && !mathHit.matches(':active') && passage?.text!==mathHit.passage.text)clearMathHit()
   if(passage)send('selection',passage)
   else send('clear')
 })
 document.addEventListener('dragstart',event=>{
   const grab=event.target.closest?.('.grab')
-  let q=passageSelection()
+  let q=event.target.passage||passageSelection()
   if(grab){
     const block=pos(grab.closest('.media'))
     if(!q||q.page!==block.page||q.index!==block.index)q={...block,text:grab.dataset.formula}
@@ -688,7 +783,7 @@ document.addEventListener('dragstart',event=>{
   event.dataTransfer.effectAllowed='copy'
   send('drag',q)
 })
-document.addEventListener('dragend',()=>send('dragend'))
+document.addEventListener('dragend',()=>{clearMathHit();send('dragend')})
 document.addEventListener('copy',event=>{
   const q=passageSelection()
   if(q && getSelection().anchorNode?.parentElement?.closest('.media')){
