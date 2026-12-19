@@ -41,7 +41,7 @@ enum Reflow {
                 guard let key = margin(line, bounds) else { return true }
                 let keep = margins[key] == 1 && !line.text.contains(#/^\d+\s*\/\s*\d+$/#)
                 if !keep, line.box.midY > bounds.midY {
-                    headerBottom = min(headerBottom, line.box.minY - 2)
+                    headerBottom = min(headerBottom, line.box.minY - 5)
                 }
                 return keep
             }
@@ -128,6 +128,17 @@ enum Reflow {
 
     static func joinContinuations(_ pages: inout [[Paragraph]]) {
         let floats: Set<Role?> = [.figure, .table, .caption, .tableRow]
+        // A floating figure or table may interrupt one sentence on the same page.
+        for p in pages.indices {
+            var following: Int?
+            for j in pages[p].indices.reversed() where !floats.contains(pages[p][j].role) {
+                if let k = following, k > j + 1, let merged = joined(pages[p][j], pages[p][k]) {
+                    pages[p][j] = merged
+                    pages[p].remove(at: k)
+                }
+                following = j
+            }
+        }
         for i in pages.indices.dropFirst().reversed() {
             guard let k = pages[i].firstIndex(where: { !floats.contains($0.role) }) else { continue }
             var p = i-1
@@ -152,7 +163,7 @@ enum Reflow {
         guard (previous.role == .body || (sameRun && previous.role == .caption)), next.role == .body,
               previous.translation == nil, next.translation == nil,
               let end = previous.original.last, !".!?。！？:".contains(end),
-              next.original.first?.isLowercase == true || "-,;(".contains(end) || next.original.hasPrefix("(") || (sameRun && next.original.contains(#/^[A-Z]{2,}\b/#)) else { return nil }
+              next.original.first?.isLowercase == true || "-,;(∈".contains(end) || next.original.hasPrefix("(") || (sameRun && next.original.contains(#/^[A-Z]{2,}\b/#)) else { return nil }
         var combined = previous
         if end == "-" {
             if next.original.first?.isLowercase == true { combined.original.removeLast() }
@@ -162,8 +173,11 @@ enum Reflow {
     }
 
     static func role(_ text: String) -> Role {
+        if text.contains(#/^TABLE [IVXLCDM]+(?:$|[. ]\s*[A-Z])/#) { return .caption }
+        if text.contains(#/^[IVXLCDM]+\.\s+[A-Z][A-Z &-]{3,}$/#) { return .heading }
         if text.firstMatch(of: #/(?i)^(?:fig(?:ure)?\.?|table|图|表)\s*[A-Z]?\d+[a-z]?(?:\s*[:.：]|\s+\|)/#) != nil { return .caption }
         if text.firstMatch(of: #/(?i)^(?:abstract|introduction|references|conclusions?|acknowledg[e]?ments(?: and disclosure of funding)?|limitations|appendix|(?:\w+ )?paper checklist|bibliography|contents|supplementary material|摘要|引言|参考文献)$/#) != nil { return .heading }
+        if text.contains(#/^[A-Z]\. \p{Lu}[\p{L}-]+ (?:are|is|and|was|received)\b/#) { return .body }
         if text.count < 110, !text.contains(#/[a-z]\.\s+[A-Z][a-z]+\s/#) || text.count < 60, text.last.map({ !".,;:。；".contains($0) }) == true,
            let match = text.firstMatch(of: #/^((?:\d{1,2}|[A-Z])(?:\.\d+)*)\.?\s+[A-Z\p{Han}]/#) {
             return match.1.contains(".") ? .subheading : .heading
@@ -174,21 +188,30 @@ enum Reflow {
     static func layout(lines raw: [Line], bounds: CGRect, title: String, number: Int,
                        analysis: PageAnalysis = PageAnalysis(), compounds: Set<String> = [], previous: Paragraph? = nil,
                        headerBottom: CGFloat? = nil) -> [Paragraph] {
-        let filtered = raw.filter { line in
+        let filtered = raw.compactMap { line -> Line? in
             let t = line.text, y = line.box.midY - bounds.minY
             // A short horizontal arXiv identifier can be the last line of a reference.
             if t.lowercased().hasPrefix("arxiv:") && (line.box.height > line.box.width ||
-                (number == 1 && y > bounds.height * 0.92)) { return false }
+                (number == 1 && y > bounds.height * 0.92)) { return nil }
             if number == 1 && y < bounds.height * 0.08 && (y < bounds.height * 0.05 ||
-                t.contains(#/(?i)^(?:proceedings of |\d+(?:st|nd|rd|th) conference)/#)) { return false }
-            if (y < bounds.height * 0.085 || y > bounds.height * 0.91) && Int(t) != nil { return false }
+                t.contains(#/(?i)^(?:proceedings of |\d+(?:st|nd|rd|th) conference)/#)) { return nil }
+            if (y < bounds.height * 0.085 || y > bounds.height * 0.91) && Int(t) != nil { return nil }
             if number > 1 && y > bounds.height * 0.865 && t.count < 80 &&
-                (t.hasPrefix("\(number) ") || t.hasSuffix(" \(number)") || t == title) { return false }
-            return true
+                (t.hasPrefix("\(number) ") || t.hasSuffix(" \(number)") || t == title) { return nil }
+            // The page number can be appended to the final caption by PDFKit.
+            if y < bounds.height * 0.085, abs(line.box.maxX - bounds.midX) < 9,
+               t.hasSuffix(". \(number)") {
+                return Line(text: String(t.dropLast(String(number).count + 1)), box: line.box)
+            }
+            if t.unicodeScalars.contains("\u{FE01}") {
+                // Some PDF math fonts emit a variation selector after every delimiter.
+                return Line(text: String(t.unicodeScalars.filter { $0 != "\u{FE01}" }), box: line.box)
+            }
+            return line
         }
         guard !filtered.isEmpty else { return [] }
         let flow = PageFlow(filtered, bounds: bounds)
-        let lines = PageFlow.unrollHeadings(flow.lines)
+        let lines = PageFlow.unrollHeadings(PageFlow.alignLabels(flow.lines))
         let column = flow.column, twoColumns = flow.gutter != nil
         var consumed = Set<Int>()
         var inserts = [Int: [Paragraph]]()
@@ -213,7 +236,17 @@ enum Reflow {
             let cells = lines.indices.filter { !consumed.contains($0) && table.contains(lines[$0].box.center) && !captions.contains($0) }
             guard let index = cells.first, cells.count >= 3 else { continue }
             let cellsBox = cells.reduce(table) { $0.union(lines[$1].box) }
-            let region = cellsBox.insetBy(dx: -6, dy: -7).intersection(bounds)
+            var region = cellsBox.insetBy(dx: -6, dy: -7).intersection(bounds)
+            // Keep the padding clear of both the caption and the next paragraph.
+            for line in lines where region.intersects(line.box) {
+                if line.box.minY >= cellsBox.maxY {
+                    region.size.height = max(cellsBox.maxY, line.box.minY - 1) - region.minY
+                } else if line.box.maxY <= cellsBox.minY {
+                    let bottom = min(cellsBox.minY, line.box.maxY + 1)
+                    region.size.height = region.maxY - bottom
+                    region.origin.y = bottom
+                }
+            }
             inserts[index, default: []].append(Paragraph(original: "表格", role: .table, box: region))
             let content = cells.map { lines[$0] }
             if let rows = analysis.textRows[table] {
@@ -230,16 +263,17 @@ enum Reflow {
             let x = caption.box.minX
             let right = lines.filter { abs($0.box.midY - caption.box.midY) < 3 && $0.box.minX < caption.box.maxX + 14 }
                 .map(\.box.maxX).max() ?? caption.box.maxX
-            let width = max(column, right - x)
+            let across = twoColumns && x < bounds.midX - 14 && right > bounds.midX + 14
+            let width = max(column, across ? (bounds.midX - x) * 2 : right - x)
             let centered = abs(caption.box.midX - bounds.midX) < 10 && !twoColumns
             let span = CGRect(x: (centered ? bounds.midX - width/2 : x) - 12, y: bounds.minY,
                               width: width + 24, height: bounds.height).intersection(bounds)
-            let nearby = lines.indices.filter { span.minX...span.maxX ~= lines[$0].box.midX }
+            let nearby = lines.indices.filter { span.insetBy(dx: 10, dy: 0).intersects(lines[$0].box) }
             if table {
 
                 // Narrow tables inset beside a paragraph can precede their own caption in PDFKit order.
-                if !twoColumns, width > caption.box.width * 1.65, let sibling = lines.indices.first(where: {
-                    lines[$0].box.maxX < x && abs(lines[$0].box.midY - caption.box.midY) < caption.box.height
+                if !twoColumns, width > caption.box.width * 1.24, let sibling = lines.indices.first(where: {
+                    lines[$0].box.maxX < x && abs(lines[$0].box.midY - caption.box.midY) < 1.45 * caption.box.height
                 }) {
                     var label = [index]
                     while let last = label.last, last+1 < lines.count {
@@ -264,8 +298,9 @@ enum Reflow {
                     if rows.count >= 3 {
                         var region = rows.reduce(CGRect.null) { $0.union(lines[$1].box) }.insetBy(dx: -5, dy: -3)
                         region.size.height = min(region.height, labelBottom - region.minY)
-                        for key in Array(inserts.keys) where rows.contains(key) {
-                            inserts[key]?.removeAll { $0.role == .table }
+                        // Vision and the PDF can place the same table at different indices.
+                        for key in Array(inserts.keys) {
+                            inserts[key]?.removeAll { $0.role == .table && $0.box.map { region.contains($0.center) } == true }
                         }
                         let text = label.map { lines[$0].text }.joined(separator: " ")
                         inserts[sibling, default: []] += [Paragraph(original: text, role: .caption),
@@ -274,6 +309,32 @@ enum Reflow {
                         consumed.formUnion(label)
                         continue
                     }
+                }
+                // An IEEE table number sits on its own line above a centered small-caps title.
+                if caption.text.contains(#/^TABLE [IVXLCDM]+$/#) {
+                    var first = index + 1
+                    while first < lines.count, abs(lines[first].box.midX - caption.box.midX) < 10,
+                          lines[first].box.height < caption.box.height * 1.2,
+                          lines[first-1].box.midY - lines[first].box.midY < caption.box.height * 1.7,
+                          lines[first].text == lines[first].text.uppercased() { first += 1 }
+                    guard first < lines.count, !consumed.contains(first) else { continue }
+                    let halfWidth = abs(caption.box.midX - bounds.midX) < 10 ? bounds.width/2 : column/2
+                    var rect = CGRect.null
+                    var cells = [Int]()
+                    for k in first..<lines.count {
+                        let r = lines[k].box
+                        if abs(r.midX - caption.box.midX) > halfWidth || captions.contains(k) ||
+                            (!rect.isNull && (rect.minY - r.maxY > 13 || r.minY > rect.maxY)) ||
+                            (r.width > halfWidth * 1.7 && !lines[k].text.contains(#/\d/#)) { break }
+                        rect = rect.union(r)
+                        cells.append(k)
+                    }
+                    if cells.count >= 3 && cells.contains(where: { lines[$0].text.filter(\.isNumber).count >= 3 }) {
+                        let region = rect.insetBy(dx: -7, dy: -6).intersection(bounds)
+                        inserts[first, default: []].append(Paragraph(original: "表格", role: .table, box: region))
+                        consumed.formUnion(cells)
+                    }
+                    continue
                 }
                 // Fallback for tables with no detectable grid.
                 var cursor = index + 1
@@ -311,19 +372,33 @@ enum Reflow {
             }
             for k in nearby where !isolated && lines[k].box.midY > bottom {
                 let line = lines[k]
+                // Smaller type and quoted prompts in a diagram are labels, even if they span the page.
+                let label = line.box.height < caption.box.height * 0.85 ||
+                    line.text.hasPrefix("“") || line.text.matches(of: #/[_^]\{[^}]*\}/#).count >= 3
                 if consumed.contains(k) || captions.contains(k) || line.text.contains("@")
                     || (number == 1 && line.text.contains(#/\b(University|Institute|Laboratory|Lab)\b/#))
-                    || line.text == title || (line.box.width > width * 0.72 && line.text.count > 52 && line.box.height > caption.box.height * 0.74)
-                    || (line.text.count > 18 && line.text.hasSuffix(".") && line.box.height >= caption.box.height * 0.85) {
+                    || line.text == title || (line.box.height > caption.box.height && role(line.text) == .heading)
+                    || (!label && ((line.box.width > width * 0.72 && line.text.count > 52)
+                        || (line.text.count > 18 && line.text.hasSuffix(".")))) {
                     top = min(top, line.box.minY - 1)
                 }
             }
             guard top - bottom > 22 else { continue }
             let area = CGRect(x: span.minX, y: bottom, width: span.width, height: top-bottom)
             guard let crop = analysis.inkBounds(in: area, maxGap: isolated || top == (headerBottom ?? bounds.maxY - 16) ? area.height : 32), crop.height > 18 else { continue }
-            let labels = nearby.filter { crop.insetBy(dx: -2, dy: -2).contains(lines[$0].box.center) }
+            let labels = nearby.filter {
+                let line = lines[$0]
+                return crop.insetBy(dx: -2, dy: -2).contains(line.box.center) ||
+                    (area.contains(line.box.center) && line.box.minY > crop.maxY &&
+                     line.box.midY - crop.maxY < 30 && line.box.height <= caption.box.height && line.text.count < 25)
+            }
             consumed.formUnion(labels)
             inserts[index, default: []].append(Paragraph(original: "插图", role: .figure, box: crop))
+        }
+
+        for (indices, display) in flow.displays(lines, excluding: consumed, bounds: bounds) {
+            inserts[indices.min()!, default: []].append(display)
+            consumed.formUnion(indices)
         }
 
         // A fraction may be spread across several short PDF runs. The surrounding
@@ -399,7 +474,8 @@ enum Reflow {
                     let t = lines[k].text
                     if consumed.contains(k) || captions.contains(k) || role(t) != .body || k == frontEnd ||
                         (frontEnd == nil && analysis.startsLongParagraph(at: lines[k].box)) ||
-                        (t.count > 80 && !t.contains("@") && !t.hasPrefix("^{")) { break }
+                        (t.count > 80 && !t.contains("@") && !t.hasPrefix("^{") &&
+                         !(frontEnd != nil && (t.contains("^{") || t.filter({ $0 == "," }).count >= 3))) { break }
                     authors.append(t)
                 }
                 if let first = authors.first, authors.count >= 2 || first.contains("@") ||
@@ -414,12 +490,20 @@ enum Reflow {
         var run = [Line]()
         let citation = #/^(?:\d{1,3}\.|\[\d{1,3}\])(?:\s|$)/#
         let referenceHeading = #/(?i)^(references|bibliography|参考文献)$/#
-        var references = previous?.role == .reference ||
-            (lines.first?.text.contains(citation) == true && lines.filter { $0.text.contains(citation) && $0.text.contains(",") }.count >= 4)
+        let hasHeading = lines.contains { $0.text.contains(referenceHeading) }
+        var references = previous?.role == .reference || (!hasHeading &&
+            lines.first?.text.contains(citation) == true && lines.filter { $0.text.contains(citation) && $0.text.contains(",") }.count >= 4)
         let numbered = lines.contains { $0.text.contains(citation) }
         func flush() {
             guard !run.isEmpty else { return }
             if references {
+                // A hanging reference can be emitted in multiple horizontal strips.
+                if flow.gutter == nil {
+                    run.sort { a, b in
+                        let ay = Int(a.box.midY.rounded()), by = Int(b.box.midY.rounded())
+                        return ay == by ? a.box.minX < b.box.minX : ay > by
+                    }
+                }
                 var text = run.map(\.text).joined(separator: " ").replacing(#/- (?=[a-z])/#, with: "")
                 if let end = text.range(of: ": ")?.lowerBound {
                     text = text[..<end].replacing(#/,(?=\p{Lu})/#, with: ", ") + String(text[end...])
@@ -445,7 +529,8 @@ enum Reflow {
             if consumed.contains(i) { continue }
             let line = lines[i]
             let kind = role(line.text)
-            if references, kind == .heading && !line.text.contains(citation) && !line.text.contains(referenceHeading) {
+            if references, kind == .caption || (kind == .heading && !line.text.contains(citation) && !line.text.contains(referenceHeading)),
+               !line.text.contains(#/^[A-Z]\.\s+\p{Lu}[^,]*(?:,| [A-Z]\.)/#) {
                 flush()
                 references = false
             }

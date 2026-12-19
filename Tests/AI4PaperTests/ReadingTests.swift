@@ -109,3 +109,18 @@ import Foundation
     #expect(pages[1][0].translation == "4. Doe, A.: 利用光照学习. In: CVPR (2025)")
     #expect(pages[1][1].translation == nil)
 }
+
+@Test func naturalChineseUnitsMustRepresentTheSameQuantity() {
+    let input = TranslationText(Paragraph(original: "We use 72 million examples and 1.5 billion parameters."))
+    #expect(input.restore("我们使用 7200 万个样本和 15 亿个参数。") != nil)
+    #expect(input.restore("我们使用 720 万个样本和 15 亿个参数。") == nil)
+    #expect(input.restore("我们使用 72 个样本和 1.5 个参数。") == nil)
+}
+
+@Test func referenceTitleDoesNotIncludeTheVenueOrURL() {
+    let quoted = TranslationText(Paragraph(original: "[4] A. Li et al., “Visual learning,” in Proc. CVPR, 2024.", role: .reference))
+    #expect(quoted.text == "Visual learning")
+    #expect(quoted.restore("视觉学习") == "[4] A. Li et al., “视觉学习,” in Proc. CVPR, 2024.")
+    let unnumbered = TranslationText(Paragraph(original: "John Doe and Ren Li. Video models. 2024. URL https://example.org.", role: .reference))
+    #expect(unnumbered.text == "Video models")
+}

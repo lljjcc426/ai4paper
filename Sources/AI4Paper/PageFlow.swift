@@ -43,6 +43,83 @@ struct PageFlow {
         return left
     }
 
+    // Some typesetters emit the entire column of reference numbers first.
+    // Attach a detached label only to the text directly beside it.
+    static func alignLabels(_ lines: [Line]) -> [Line] {
+        var output = lines
+        var labels = Set<Int>()
+        for i in lines.indices where lines[i].text.contains(#/^\[\d{1,3}\]$/#) {
+            let label = lines[i].box
+            if let j = lines.firstIndex(where: {
+                abs($0.box.midY - label.midY) < 2 && (0...14).contains($0.box.minX - label.maxX)
+            }) {
+                output[j].text = lines[i].text + " " + lines[j].text
+                output[j].box = label.union(lines[j].box)
+                labels.insert(i)
+            }
+        }
+        return lines.indices.compactMap { labels.contains($0) ? nil : output[$0] }
+    }
+
+    /// Use physical rows for displayed math. A PDF can put the equation number
+    /// after the next paragraph, or draw a matrix one column at a time.
+    func displays(_ lines: [Line], excluding used: Set<Int>, bounds: CGRect) -> [([Int], Paragraph)] {
+        var result = [([Int], Paragraph)]()
+        for side in (gutter == nil ? [false] : [false, true]) {
+            let indices = lines.indices.filter { i in
+                !used.contains(i) && (gutter == nil || (lines[i].box.midX > bounds.midX) == side)
+            }.sorted { lines[$0].box.midY > lines[$1].box.midY }
+            var group = [Int]()
+            var top = bounds.maxY
+            func close(at bottom: CGFloat) {
+                defer { group.removeAll(keepingCapacity: true) }
+                guard !group.isEmpty else { return }
+                let text = group.map { lines[$0].text }.joined(separator: " ")
+                let labels = text.matches(of: #/\((\d+[a-z]?)\)(?=\s|$)/#)
+                let rect = group.reduce(CGRect.null) { $0.union(lines[$1].box) }
+                let x = side ? right : left
+                guard labels.count <= 1, text.contains(#/[=≥≤∑∈∥∇∝∼∫]/#) else { return }
+                if labels.isEmpty {
+                    guard group.count >= 4, rect.height > 23, text.contains(#/[_^]\{|[∑∫]/#) else { return }
+                } else if rect.maxX < x + column * 0.79 { return }
+                let y = max(bottom + 1, rect.minY - 3)
+                let minX = labels.isEmpty ? rect.minX : min(x, rect.minX)
+                let maxX = labels.isEmpty ? rect.maxX : max(x + column, rect.maxX)
+                let box = CGRect(x: minX - 3, y: y, width: maxX - minX + 6,
+                                 height: min(top - 1, rect.maxY + 3) - y).intersection(bounds)
+                result.append((group, Paragraph(original: "公式", role: .formula, box: box,
+                                                equationNumber: labels.first.map { String($0.1) })))
+            }
+            var start = 0
+            while start < indices.count {
+                let y = lines[indices[start]].box.midY
+                var end = start + 1
+                while end < indices.count && y - lines[indices[end]].box.midY < 4 { end += 1 }
+                let row = indices[start..<end]
+                let prose = row.contains { i in
+                    let t = lines[i].text
+                    // A left-aligned type annotation can finish the preceding sentence.
+                    if row.count == 1 && abs(lines[i].box.minX - startX(lines[i])) < 3 &&
+                        t.contains("∈") && !t.contains("=") && lines[i].box.width < column * 0.5 { return true }
+                    if t.contains(#/^(?:as|where|and|or|with|for|is|to)$|[\u{4E00}-\u{9FFF}]/#) { return true }
+                    if t.contains("=") && lines[i].box.width < column * 0.8 &&
+                        (t.contains(", where ") || lines[i].box.height > 25) { return false }
+                    return t.contains(#/[A-Za-z][a-z]{3,}\b(?!\()|\b[a-z]{2,}\s+[a-z]{2,}\b|^[A-Z] [A-Z]{3,}/#)
+                }
+                if prose {
+                    close(at: row.map { lines[$0].box.maxY }.max()!)
+                    top = row.map { lines[$0].box.minY }.min()!
+                } else {
+                    if let last = group.last, lines[last].box.minY - y > 48 { close(at: y + 6) }
+                    group += row
+                }
+                start = end
+            }
+            close(at: bounds.minY)
+        }
+        return result
+    }
+
     /// A wrapped heading usually has the same type size on both lines and a
     /// wider gap before the following paragraph. A numbered list can also wrap.
     static func unrollHeadings(_ lines: [Line]) -> [Line] {

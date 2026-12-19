@@ -66,8 +66,9 @@ import Testing
                  line("Table 2: Scores", x: 355, y: 550, width: 120),
                  line("a clear improvement.", x: 130, y: 538, width: 210),
                  line("Reference 0.91", x: 365, y: 514, width: 105)]
+    let grid = CGRect(x: 360, y: 510, width: 115, height: 39)
     let blocks = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
-                               title: "A study", number: 3)
+                               title: "A study", number: 3, analysis: PageAnalysis(tables: [grid]))
     #expect(blocks.map(\.role) == [.body, .caption, .table, .body])
     #expect((blocks[2].box?.maxY ?? .infinity) <= 550)
     #expect(blocks.last?.original == "The results indicate a clear improvement.")
@@ -240,4 +241,59 @@ import Testing
                                title: "A study", number: 2)
     #expect(blocks.map(\.role) == [.body, .formula])
     #expect(blocks.last?.equationNumber == "4a")
+}
+
+@Test func centeredRomanTableKeepsItsCaptionAndRowsTogether() {
+    func line(_ t: String, _ x: Double, _ y: Double, _ w: Double, _ h: Double = 8) -> PDFText.Line {
+        .init(text: t, box: CGRect(x: x, y: y, width: w, height: h))
+    }
+    let blocks = Reflow.layout(lines: [
+        line("IV. EVALUATION", 240, 710, 120), line("TABLE VIII", 280, 680, 40),
+        line("COMPARISON OF THE MODELS", 210, 670, 180), line("ON TWO DATASETS.", 240, 660, 120),
+        line("Metric", 170, 640, 50, 10), line("Base Large", 240, 640, 140, 10),
+        line("Score", 170, 626, 50, 10), line("78.0  88.1", 240, 626, 140, 10),
+        line("We compare the two configurations in Table VIII.", 100, 593, 400, 10)
+    ], bounds: CGRect(x: 0, y: 0, width: 600, height: 800), title: "", number: 4)
+    #expect(blocks.map(\.role) == [.heading, .caption, .table, .body])
+    #expect(blocks.first { $0.role == .caption }?.original.hasSuffix("ON TWO DATASETS.") == true)
+}
+
+@Test func matrixKeepsItsRowsDotsAndDetachedNumber() {
+    func line(_ text: String, _ x: Double, _ y: Double, _ w: Double) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: x, y: y, width: w, height: 10))
+    }
+    let blocks = Reflow.layout(lines: [
+        line("The transition matrix is defined as", 100, 550, 400),
+        line("Q_{t} =", 140, 490, 45), line("ν_{t} ··· α_{t}", 200, 518, 150),
+        line(".", 210, 495, 2), line(".", 210, 490, 2), line(".", 210, 485, 2),
+        line("0  0  1", 200, 466, 140), line("where each row sums to one.", 100, 430, 400),
+        line("(8)", 480, 490, 20)
+    ], bounds: CGRect(x: 0, y: 0, width: 600, height: 800), title: "", number: 2)
+    #expect(blocks.map(\.role) == [.body, .formula, .body])
+    let matrix = blocks.first { $0.role == .formula }
+    #expect(matrix?.equationNumber == "8")
+    #expect((matrix?.box?.height ?? 0) > 60)
+}
+
+@Test func detachedReferenceLabelsStayWithTheCorrectTitles() {
+    func line(_ text: String, _ x: Double, _ y: Double, _ w: Double) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: x, y: y, width: w, height: 10))
+    }
+    let blocks = Reflow.layout(lines: [
+        line("References", 80, 600, 100), line("[9]", 80, 555, 15), line("[10]", 80, 505, 15),
+        line("A. Chen, J. Lee, and", 100, 555, 210), line("First title.", 176, 542, 110),
+        line("T. Yoo.", 100, 542, 70), line("B. Doe. Second title.", 100, 505, 210)
+    ], bounds: CGRect(x: 0, y: 0, width: 600, height: 800), title: "", number: 10)
+    #expect(blocks.filter { $0.role == .reference }.map(\.original) ==
+        ["[9] A. Chen, J. Lee, and T. Yoo. First title.", "[10] B. Doe. Second title."])
+}
+
+@Test func floatingTableDoesNotSplitASentenceForTranslation() {
+    var pages = [[Paragraph(original: "The comparison of the two configurations", role: .body),
+                  Paragraph(original: "TABLE IV SCORES", role: .caption),
+                  Paragraph(original: "表格", role: .table, box: CGRect(x: 100, y: 180, width: 220, height: 70)),
+                  Paragraph(original: "is shown in the table.", role: .body)]]
+    Reflow.joinContinuations(&pages)
+    #expect(pages[0].map(\.role) == [.body, .caption, .table])
+    #expect(pages[0].first?.original == "The comparison of the two configurations is shown in the table.")
 }
