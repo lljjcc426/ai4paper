@@ -88,7 +88,7 @@ struct ReaderView: View {
             Button("取消", role: .cancel) {}
             Button("开始翻译") { w.translate(paper: paper) }
         } message: {
-            Text("将向 \(w.library.connection.label) 发送标题、待译段落和少量前文译法，使用订阅额度或产生 API 费用。译文会逐批显示在全文里，保存在书库原论文下。可随时停止并续译。")
+            Text("将向 \(w.library.connection.label) 发送标题、待译段落、摘要片段和少量前文译法，使用订阅额度或产生 API 费用。译文会逐批显示在全文里，保存在书库原论文下。可随时停止并续译。")
         }
     }
 

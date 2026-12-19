@@ -1,5 +1,6 @@
 import Foundation
 import PDFKit
+import CoreText
 
 enum Assets {
     static func url(_ name: String) -> URL {
@@ -99,6 +100,8 @@ struct Papers {
               let selection = quote.imageBox, !selection.isEmpty else { throw ReadingError("无法读取选区所在的 PDF 页。") }
         // PDFView stores the unrotated page rect. PDFPage.draw applies the display box transform.
         let box = selection.applying(page.transform(for: .cropBox))
+        // Link borders are viewer controls, not part of a table or equation.
+        for link in page.annotations where link.type == "Link" { link.shouldDisplay = false }
         let scale = min(4, maxEdge / max(box.width, box.height))
         let width = max(1, Int(ceil(box.width * scale)))
         let height = max(1, Int(ceil(box.height * scale)))
@@ -168,12 +171,46 @@ enum PDFText {
         }
     }
 
-    static func lines(_ page: PDFPage) -> [Line] {
+    // PDFKit flattens I with a subscript s into the English word "Is".
+    // Keep typesetting in the reading edition only, using the actual PDF font and baseline.
+    static func scriptText(_ source: NSAttributedString) -> String {
+        let range = NSRange(location: 0, length: source.length)
+        let baseline = NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)
+        var size: CGFloat = 0
+        source.enumerateAttribute(.font, in: range) { value, _, _ in
+            if let font = value as? NSFont { size = max(size, font.pointSize) }
+        }
+        var result = ""
+        var raised: (size: CGFloat, offset: Double)?
+        source.enumerateAttributes(in: range) { attributes, r, _ in
+            let part = (source.string as NSString).substring(with: r)
+            let offset = (attributes[baseline] as? NSNumber)?.doubleValue ?? 0
+            let term = part.trimmed
+            guard let font = attributes[.font] as? NSFont, font.pointSize < size * 0.84,
+                  abs(offset) >= 0.6, (1...16).contains(term.count),
+                  !term.contains(#/[{}\n]/#) else { result += part; raised = nil; return }
+            let marker = offset > 0 ? "^" : "_"
+            let script = term.replacing(" ", with: "")
+            if offset > 0, let upper = raised {
+                result = String(result.trimmed.dropLast())
+                let nested = font.pointSize < upper.size * 0.85 && offset < upper.offset
+                result += (nested ? "_{" + script + "}" : script) + "}"
+            } else {
+                result += marker + "{" + script + "}"
+                raised = offset > 0 ? (font.pointSize, offset) : nil
+            }
+            if part.last?.isWhitespace == true { result += " " }
+        }
+        return result
+    }
+
+    static func lines(_ page: PDFPage, preserveScripts: Bool = false) -> [Line] {
         let bounds = page.bounds(for: .cropBox)
         let selections = page.selection(for: bounds)?.selectionsByLine() ?? []
         return selections.compactMap { selection in
             let box = selection.bounds(for: page)
-            let text = normalize(selection.string ?? "")
+            let raw = selection.string ?? ""
+            let text = normalize(preserveScripts && raw.count > 1 ? selection.attributedString.map(scriptText) ?? raw : raw)
             guard !text.isEmpty, box.height > 0, box.height < bounds.height * 0.13 else { return nil }
             if (box.midY < bounds.minY + 48 || box.midY > bounds.maxY - 38), Int(text) != nil { return nil }
             return Line(text: text, box: box)
@@ -194,7 +231,7 @@ enum PDFText {
         return String(result.joined(separator: " ").prefix(240))
     }
 
-    static func paragraphs(_ lines: [Line]) -> [String] {
+    static func paragraphs(_ lines: [Line], compounds: Set<String> = [], caption: Bool = false) -> [String] {
         var result = [String]()
         var previous: Line?
         var left: CGFloat = 0
@@ -214,7 +251,7 @@ enum PDFText {
                 let fontChange = abs(box.height - last.box.height) > 0.28 * h
                 let gap = dy > 1.63 * h
                 let split = columnChange || (!sameBaseline && (gap || shortEnd || afterHeading || indent || fontChange))
-                if split || buffer.count > 2400 {
+                if (caption ? gap || columnChange : split) || buffer.count > 2400 {
                     result.append(buffer)
                     buffer = ""
                 }
@@ -225,8 +262,12 @@ enum PDFText {
             } else {
                 left = min(left, box.minX)
                 right = max(right, box.maxX)
-                if buffer.hasSuffix("-"), line.text.first?.isLowercase == true {
-                    buffer.removeLast()
+                if buffer.hasSuffix("-"), line.text.first?.isLetter == true {
+                    let leftWord = buffer.suffix(80).firstMatch(of: #/[A-Za-z]+-$/#)?.output.lowercased() ?? ""
+                    let rightWord = line.text.prefix(while: \.isLetter).lowercased()
+                    let joined = leftWord.dropLast() + rightWord
+                    if !compounds.contains(leftWord + rightWord),
+                       line.text.first?.isLowercase == true || compounds.contains(String(joined)) { buffer.removeLast() }
                 } else if buffer.last?.isASCII == true || line.text.first?.isASCII == true {
                     buffer += " "
                 }

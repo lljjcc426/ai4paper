@@ -17,6 +17,19 @@ article{width:min(calc(100% - 76px),var(--width));margin:auto}
 .heading,.subheading{font-weight:700;margin-top:1.65em;margin-bottom:1em;line-height:1.4}
 .heading{font-size:1.18em}
 .caption{font-size:.9em;line-height:1.48;margin-bottom:1.45em}
+.reference{font-size:.85em;line-height:1.45;margin:0 0 1em;padding-left:1.85em}
+.reference .source,.reference .zh{text-indent:-1.85em}
+.reference .zh{margin-top:.4em}
+.list-item{padding-left:1.1em;margin-bottom:.72em}
+.list-item>.source,.list-item>.zh{text-indent:-1.1em}
+.indices{display:inline-grid;vertical-align:middle;line-height:1.06;margin:0 .08em 0 .04em;align-items:start}
+.indices sup,.indices sub{font-size:.68em;grid-column:1}
+.indices sup{grid-row:1}
+.indices sub{grid-row:2}
+.math{display:inline-block;white-space:nowrap;line-height:1.1;font-family:'Times New Roman',serif}
+.math sub,.math sup{font-size:.72em}
+.math .indices sub sub,.math sup sub{font-size:.77em}
+.source,.zh{hanging-punctuation:allow-end}
 .source{white-space:pre-wrap}
 .zh{font-family:'Times New Roman','PingFang SC',serif;font-size:.95em;line-height:calc(var(--leading) + .4);
     margin-top:.82em;text-decoration:underline dotted var(--dot);text-decoration-thickness:.09em;text-underline-offset:.25em;
@@ -42,7 +55,7 @@ details[open] summary::before{transform:rotate(135deg)}
     .media.figure{margin-top:1.25em}
     .media.figure .tools{left:calc(100% + 10px);right:auto;top:0;bottom:auto;white-space:nowrap}
 }
-.media:hover .tools,.tools:focus-within,.media:first-of-type .tools{opacity:1}
+.media:hover .tools,.tools:focus-within,.author + .media .tools{opacity:1}
 button{padding:6px 8px;border:0;background:var(--page);color:var(--ink);font-size:12px;line-height:16px}
 button:hover{color:var(--link);background:color-mix(in srgb,var(--link) 7%,var(--page))}
 button+button{border-left:1px solid var(--edge)}
@@ -52,6 +65,9 @@ button+button{border-left:1px solid var(--edge)}
 @media(max-width:525px){.retranslate{right:-22px}}
 [data-action]:disabled{display:none}
 .ref,a{color:var(--link);text-decoration:none}
+.ref{cursor:pointer}
+#return{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);box-shadow:0 3px 15px #0002;
+    border:1px solid var(--edge);border-radius:20px;padding:7px 16px;color:var(--link);z-index:2}
 a:hover{text-decoration:underline}
 ::selection{background:#aba4ff75}
 mark{background:transparent;color:inherit}
@@ -66,6 +82,7 @@ dialog img{display:block;max-width:88vw;max-height:86vh}
 </head>
 <body><main><article id="article"></article></main>
 <dialog id="enlarge"><img alt="放大查看原图"></dialog>
+<button id="return" hidden>↑ 返回引用处</button>
 <script>
 const article=document.getElementById('article'), popup=document.getElementById('enlarge')
 const send=(action,options={})=>window.webkit.messageHandlers.reader.postMessage({action,...options})
@@ -85,17 +102,64 @@ function setImage(page,index,base64){
   const img=document.getElementById('p'+page+'-'+index)?.querySelector('img')
   if(img)img.src='data:image/png;base64,'+base64
 }
+const back=document.getElementById('return')
+function navigate(a,kind,number){
+  const origin=a.closest('.block')
+  const local=document.getElementById(kind+'-'+origin.dataset.part+'-'+number)
+  // The supplement may point back to a figure in the main article.
+  const entry=(local||document.getElementById(kind+'-0-'+number))?.closest('.block')
+  if(!entry)return
+  const media=kind==='figure'?entry.previousElementSibling:kind==='table'?entry.nextElementSibling:null
+  const target=media?.classList.contains('media')?media:entry
+  const before=origin.getBoundingClientRect().top
+  back.hidden=false
+  back.onclick=()=>{scrollBy(0,origin.getBoundingClientRect().top-before);back.hidden=true}
+  // Keep the target above the reading line so PDF opens its page, even
+  // when a short figure is the first element on the page.
+  scrollBy(0,target.getBoundingClientRect().top-Math.min(innerHeight*.14,82))
+  target.animate([{background:'#aaa2ff50'},{background:'transparent'}],{duration:1800})
+}
+function addMath(el,part){
+  const math=make('span','math')
+  math.dataset.notation=part
+  const scripts=Array.from(part.matchAll(/([_^])\{((?:[^{}]|\{[^{}]*\})*)\}/gu))
+  const base=part.slice(0,scripts[0].index)
+  if(base)math.append(make('i','',base))
+  const indices=make('span',scripts.length===2?'indices':'')
+  for(const [,op,value] of scripts){
+    const tag=make(op==='_'?'sub':'sup')
+    const nested=value.split(/_\{([^{}]+)\}/u)
+    nested.forEach((s,i)=>tag.append(i%2?make('sub','',s):s))
+    indices.append(tag)
+  }
+  math.append(indices);el.append(math)
+}
 function addText(el,text){
-  const parts=text.split(/(https?:\/\/[^\s，。；）]+|\[[0-9, –-]+\])/gu)
+  const parts=text.split(/(https?:\/\/[^\s，。；）]+|\[[0-9,，、 –-]+\]|(?:(?<![a-zA-Z])[A-Za-zΑ-ω]\p{M}*)?(?:[_^]\{(?:[^{}]|\{[^{}]*\})+\}){1,2}|(?:\bFig(?:ure)?\.?|\bTable|图|表)\s*S?\d+(?!\d))/gu)
   parts.forEach((part,i)=>{
     if(i%2===0) el.append(document.createTextNode(part))
-    else if(part.startsWith('[')) el.append(make('span','ref',part))
-    else {const a=make('a','',part);a.href=part;a.onclick=e=>{e.preventDefault();send('link',{url:part})};el.append(a)}
+    else if(part.startsWith('http')){
+      const a=make('a','',part);a.href=part;a.onclick=e=>{e.preventDefault();send('link',{url:part})};el.append(a)
+    }else if(part.startsWith('[')){
+      const citations=make('span','ref')
+      part.split(/(\d+)/u).forEach((s,j)=>{
+        if(j%2===0){citations.append(s);return}
+        const a=make('a','',s);a.href='#';a.title='查看文献 '+s
+        a.onclick=e=>{e.preventDefault();navigate(a,'reference',s)};citations.append(a)
+      })
+      el.append(citations)
+    }else if(/[_^]\{/u.test(part))addMath(el,part)
+    else{
+      const a=make('a','ref',part);a.href='#'
+      a.onclick=e=>{e.preventDefault();navigate(a,/^(Table|表)/u.test(part)?'table':'figure',part.match(/S?\d+$/u)[0])}
+      el.append(a)
+    }
   })
 }
 function textBlock(el,text,role){
   el.replaceChildren()
-  const lead=text.match(/^(?:Abstract\b[.:]?|Keywords?\b[:.]?|Fig(?:ure)?\.?\s*\d+[:.]?|Table\s*\d+[:.]?|摘要[。.:：]?|关键词[:：]?|[图表]\s*\d+[:.：]?)/i)
+  const lead=role==='caption'?text.match(/^(?:Fig(?:ure)?\.?|Table|[图表])\s*S?\d+[:.：]?/i)
+      :text.match(/^(?:Abstract\b[.:]?|Keywords?\b[:.]?|摘要[。.:：]?|关键词[:：]?|[A-Z][a-zA-Z -]{2,38}\.(?= [A-Z])|[\p{Script=Han}]{2,10}。(?=.{22}))/u)
   if(lead){el.append(make('b','',lead[0]));text=text.slice(lead[0].length)}
   // Highlight a matching sentence, leaving the paper and translation strings untouched.
   const key=role==='body' && text.match(/(?:^|(?<=[.!?。！？])\s*)([^.!?。！？]*(?:our results|we (?:propose|demonstrate|find|show)|outperform|we achieve|我们(?:提出|发现|证明)|结果表明|优于|显著提高)[^!?。！？]*?(?:[。！？]|\.(?=\s|$)|$))/i)
@@ -110,16 +174,23 @@ function button(text,action,cb){
 }
 function build(data){
   article.replaceChildren();blocks=[]
-  let coveredThrough=0
+  let coveredThrough=0,part=0,references=false
   data.forEach((page,p)=>{
     const section=make('section');section.id='page'+p;section.dataset.page=p
     if(!page.length && coveredThrough<=p){section.className='empty';section.append(button('查看原始 PDF 第 '+(p+1)+' 页','pdf',()=>send('pdf',{page:p})))}
     page.forEach((item,i)=>{
       if(item.endPage)coveredThrough=item.endPage
       const role=item.role||'body', el=make(item.box?'figure':role==='author'?'details':'div','block '+role)
+      if(role==='heading'||role==='title'){
+        if(references){part++;references=false}
+        references=/^(references|bibliography|参考文献)$/i.test(item.original)
+      }
+      el.dataset.part=part
       el.dataset.page=p;el.dataset.index=i;el.id='p'+p+'-'+i
       if(item.box){
         el.className='media '+role
+        // A narrow inset table or a short equation should retain its print scale.
+        if(role==='table'||role==='formula')el.style.maxWidth=(item.box[1][0]/10)+'em'
         const img=make('img')
         img.alt=item.original;img.style.aspectRatio=item.box[1][0]+'/'+item.box[1][1]
         img.onclick=()=>{if(img.src){popup.querySelector('img').src=img.src;popup.showModal()}}
@@ -127,9 +198,20 @@ function build(data){
         tools.append(button('AI 解释','explain',()=>send('explain',pos(el))),button('问问 AI','quote',()=>send('quote',pos(el))))
         el.append(img,tools);images.observe(el)
       }else if(role==='author'){
-        el.append(make('summary','','Author'),make('div','names',item.original))
+        const names=make('div','names')
+        addText(names,item.original)
+        el.append(make('summary','','Author'),names)
       }else{
         const source=make('div','source')
+        const citation=references && item.original.match(/^\[?(\d+)[.\]]\s*/)
+        if(citation){
+          el.classList.add('reference')
+          source.id='reference-'+part+'-'+citation[1]
+        }else if(role==='caption'){
+          const n=item.original.match(/(?:[A-Z]?\d+)/)
+          const kind=/^(Table|表)/i.test(item.original)?'table':'figure'
+          if(n)source.id=kind+'-'+part+'-'+n[0]
+        }else if(role==='body'&&/^(?:[–•]|\d+\.)\s+/.test(item.original))el.classList.add('list-item')
         textBlock(source,item.original,role);el.append(source)
         const action=button('译','translate',()=>send('translate',pos(el)))
         action.className='retranslate';el.append(action)
@@ -201,7 +283,14 @@ document.addEventListener('selectionchange',()=>{
   const range=s.getRangeAt(0), element=n=>n.nodeType===1?n:n.parentElement
   const start=element(range.startContainer),end=element(range.endContainer)
   const block=start.closest('.block');if(!block)return
-  send('selection',{...pos(block),end:+(end.closest('section')?.dataset.page??block.dataset.page),text,translated:!!start.closest('.zh')})
+  const copy=range.cloneContents()
+  copy.querySelectorAll('button').forEach(b=>b.remove())
+  if(document.body.classList.contains('original'))copy.querySelectorAll('.zh').forEach(n=>n.remove())
+  if(document.body.classList.contains('chinese'))copy.querySelectorAll('.paired .source').forEach(n=>n.remove())
+  copy.querySelectorAll('[data-notation]').forEach(node=>node.replaceWith(node.dataset.notation))
+  copy.querySelectorAll('.source,.zh').forEach(node=>node.append('\n'))
+  const passage=copy.textContent.trim()
+  if(passage)send('selection',{...pos(block),end:+(end.closest('section')?.dataset.page??block.dataset.page),text:passage,translated:!!start.closest('.zh')})
 })
 popup.onclick=()=>popup.close()
 </script></body></html>

@@ -226,21 +226,29 @@ enum Codex {
         process.standardInput = inputPipe
         process.standardOutput = outputPipe
         process.standardError = outputPipe
+        // A short-lived CLI may exit before the pipe reader finishes. Record its
+        // exit before launching, without running a nested run loop on a Swift worker.
+        let (statuses, completion) = AsyncStream<Int32>.makeStream()
+        process.terminationHandler = { finished in
+            completion.yield(finished.terminationStatus)
+            completion.finish()
+        }
         try Task.checkCancellation()
         try process.run()
         return try await withTaskCancellationHandler {
-            let result = try await Task.detached(priority: .userInitiated) {
-                let writer = Task.detached {
-                    defer { try? inputPipe.fileHandleForWriting.close() }
-                    try? inputPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-                }
-                let output = try outputPipe.fileHandleForReading.readToEnd() ?? Data()
-                process.waitUntilExit()
-                await writer.value
-                return (process.terminationStatus, String(decoding: output, as: UTF8.self))
-            }.value
+            let writer = Task.detached {
+                defer { try? inputPipe.fileHandleForWriting.close() }
+                try? inputPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+            }
+            let reader = Task.detached {
+                try outputPipe.fileHandleForReading.readToEnd() ?? Data()
+            }
+            var iterator = statuses.makeAsyncIterator()
+            guard let status = await iterator.next() else { throw CancellationError() }
+            let output = try await reader.value
+            await writer.value
             try Task.checkCancellation()
-            return result
+            return (status, String(decoding: output, as: UTF8.self))
         } onCancel: {
             if process.isRunning { process.terminate() }
         }

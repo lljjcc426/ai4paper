@@ -1,6 +1,44 @@
 import Foundation
+import AppKit
+import CoreText
 import Testing
 @testable import AI4Paper
+
+@Test func exponentAndIndexUseThePrintedBaseline() {
+    let offset = NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)
+    let term = NSMutableAttributedString(string: "C = 104 and Is", attributes: [.font: NSFont.systemFont(ofSize: 10)])
+    term.addAttributes([.font: NSFont.systemFont(ofSize: 7), offset: 3.4], range: NSRange(location: 6, length: 1))
+    term.addAttributes([.font: NSFont.systemFont(ofSize: 7), offset: -1.5], range: NSRange(location: 13, length: 1))
+    #expect(PDFText.scriptText(term) == "C = 10^{4} and I_{s}")
+}
+
+@Test func figureCaptionContinuesPastFontChangesAndStopsAboveBody() {
+    func line(_ text: String, y: Double, h: Double) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: 80, y: y, width: 330, height: h))
+    }
+    let lines = [line("Fig. 3: The model uses two sets of poses.", y: 440, h: 15),
+                 line("The final image preserves the reflection.", y: 428, h: 10),
+                 line("the boundary for natural blending.", y: 383, h: 12),
+                 line("1. First problem. The model sees only one surface.", y: 359, h: 12),
+                 line("2. Another problem. The image is incomplete.", y: 347, h: 12)]
+    let page = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 500, height: 800),
+                             title: "A study", number: 7)
+    var pages = [[Paragraph(original: "We smooth", role: .body)], page]
+    Reflow.joinContinuations(&pages)
+    #expect(pages[0].first?.original == "We smooth the boundary for natural blending.")
+    #expect(pages[1].first?.original.hasSuffix("the reflection.") == true)
+    #expect(pages[1].map(\.role) == [.caption, .body, .body])
+}
+
+@Test func resumeKeepsTerminologyAndDoesNotResendCompletedParagraphsForTranslation() throws {
+    let pages = [[Paragraph(original: "Abstract. We present a model.", translation: "摘要。我们提出一种模型。"),
+                  Paragraph(original: "A virtual view", translation: "虚拟视图")],
+                 [Paragraph(original: "We use two virtual views.")]]
+    let batch = try #require(TranslationBatch.plan(pages).first)
+    #expect(batch.input == ["0": "We use two virtual views."])
+    let instruction = batch.instruction(title: "A study", pages: pages)
+    #expect(instruction.contains("虚拟视图") && instruction.contains("我们提出一种模型"))
+}
 
 @Test func flowJoinsBrokenWordsAndKeepsOriginalPageRange() {
     var pages = [
@@ -31,6 +69,7 @@ import Testing
     let blocks = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
                                title: "A study", number: 3)
     #expect(blocks.map(\.role) == [.body, .caption, .table, .body])
+    #expect((blocks[2].box?.maxY ?? .infinity) <= 550)
     #expect(blocks.last?.original == "The results indicate a clear improvement.")
     #expect(!blocks.contains { $0.original.contains("0.74") })
 }
@@ -103,7 +142,7 @@ import Testing
     pages[0][0].translation = "平均池化会丢失什么？"
     try files.saveReflow(pages, for: paper.id)
     w.openEdition(paper, style: .parallel)
-    w.updatePaper(paper.id) { $0.reflow = ReflowSummary(pages) }
+    w.save()  // A quit after the translation write can leave the index one batch behind.
     let restored = Workspace(files: files)
     #expect(restored.library.papers.count == 1)
     #expect(restored.opened?.reflow?.translated == 1)

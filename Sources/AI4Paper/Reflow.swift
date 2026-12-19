@@ -23,10 +23,14 @@ enum Reflow {
             try Task.checkCancellation()
             guard let page = pdf.page(at: i) else { extracted.append([]); continue }
             let bounds = page.bounds(for: .cropBox)
-            let lines = autoreleasepool { PDFText.lines(page) }
+            let lines = autoreleasepool { PDFText.lines(page, preserveScripts: true) }
             extracted.append(lines)
             for key in Set(lines.compactMap({ margin($0, bounds) })) { margins[key, default: 0] += 1 }
         }
+        // A compound repeated elsewhere in the paper is stronger evidence than a line-end hyphen.
+        let compounds = Set(extracted.joined().flatMap { line in
+            line.text.matches(of: #/[A-Za-z]+-[A-Za-z]+|[A-Za-z]*[a-z][A-Z][A-Za-z]+/#).map { $0.output.lowercased() }
+        })
         for i in 0..<pdf.pageCount {
             try Task.checkCancellation()
             await progress(i + 1)
@@ -38,12 +42,11 @@ enum Reflow {
             }
             let analysis = await PageAnalysis.read(page, lines: extracted[i], first: i == 0)
             for j in lines.indices where lines[j].text.contains(PageAnalysis.fusedWords) {
-                let key = lines[j].text.replacing(" ", with: "")
-                if let repaired = analysis.spacing[key] { lines[j].text = repaired }
+                lines[j].text = analysis.restoreSpacing(lines[j].text)
             }
             var blocks = autoreleasepool {
                 layout(lines: lines.isEmpty ? analysis.text : lines, bounds: bounds,
-                       title: paper.title, number: i + 1, analysis: analysis)
+                       title: paper.title, number: i + 1, analysis: analysis, compounds: compounds)
             }
             if paper.isExample {
                 // The bundled example has hand-edited text and translations. Keep their exact wording.
@@ -67,7 +70,36 @@ enum Reflow {
             pages.append(blocks)
         }
         joinContinuations(&pages)
+        reconcileScripts(&pages)
         return pages
+    }
+
+    // Some PDF runs contain only one index so the local font size has no
+    // baseline for comparison. Reuse the same fully typeset symbol elsewhere.
+    static func reconcileScripts(_ pages: inout [[Paragraph]]) {
+        let symbol = #/\b[A-Z]\^\{[a-z′_]+\}_\{[a-z]\}/#
+        let known = Set(pages.joined().flatMap { item in item.original.matches(of: symbol).map { String($0.output) } })
+        for p in pages.indices {
+            for i in pages[p].indices where pages[p][i].translatable {
+                var text = pages[p][i].original
+                guard text.contains("_{") || text.contains("^{") else { continue }
+                text = text.replacing(#/(\^\{[a-z]+)\}\s+([a-z])\s+_\s+_\{/#) { String($0.1) + "_" + String($0.2) + "}_{" }
+                text = text.replacing(#/\b([A-Z])([a-z′_]+)(_\{[a-z]\})/#) { match in
+                    let full = String(match.1) + "^{" + String(match.2) + "}" + String(match.3)
+                    return known.contains(full) ? full : String(match.output.0)
+                }
+                text = text.replacing(#/\b([A-Z]\^\{[a-z′_]+\}) ([a-z])\b/#) { match in
+                    let full = String(match.1) + "_{" + String(match.2) + "}"
+                    return known.contains(full) ? full : String(match.output.0)
+                }
+                pages[p][i].original = text.replacing(#/\} +(?=[,.:;)])/#, with: "}")
+                    .replacing(#/\b([A-Z]) +(?=\^\{)/#) { String($0.1) }
+                    .replacing(#/([a-z]{3,})\((?=[A-Z][_^]\{)/#) { String($0.1) + " (" }
+                    .replacing(#/\)\.(?=[A-Z][a-z])/#, with: "). ")
+                    .replacing(#/([a-z]{3,})(?=[˜¯] *[A-Za-zΑ-ω][_^]\{)/#) { String($0.1) + " " }
+                    .replacing(#/([˜¯]) *([A-Za-zΑ-ω])(?=[_^]\{)/#) { String($0.2) + ($0.1 == "˜" ? "\u{303}" : "\u{304}") }
+            }
+        }
     }
 
     static func joinContinuations(_ pages: inout [[Paragraph]]) {
@@ -83,10 +115,11 @@ enum Reflow {
         }
     }
 
-    private static func joined(_ previous: Paragraph, _ next: Paragraph) -> Paragraph? {
-        guard previous.role == .body, next.role == .body, previous.translation == nil, next.translation == nil,
+    private static func joined(_ previous: Paragraph, _ next: Paragraph, sameRun: Bool = false) -> Paragraph? {
+        guard (previous.role == .body || (sameRun && previous.role == .caption)), next.role == .body,
+              previous.translation == nil, next.translation == nil,
               let end = previous.original.last, !".!?。！？:".contains(end),
-              next.original.first?.isLowercase == true else { return nil }
+              next.original.first?.isLowercase == true || (sameRun && next.original.contains(#/^[A-Z]{2,}\b/#)) else { return nil }
         var combined = previous
         if end == "-" { combined.original.removeLast() } else { combined.original += " " }
         combined.original += next.original
@@ -104,7 +137,7 @@ enum Reflow {
     }
 
     static func layout(lines raw: [Line], bounds: CGRect, title: String, number: Int,
-                       analysis: PageAnalysis = PageAnalysis()) -> [Paragraph] {
+                       analysis: PageAnalysis = PageAnalysis(), compounds: Set<String> = []) -> [Paragraph] {
         let lines = raw.filter { line in
             let t = line.text, y = line.box.midY - bounds.minY
             if t.lowercased().hasPrefix("arxiv:") && (t.count < 75 || line.box.height > line.box.width) { return false }
@@ -157,7 +190,8 @@ enum Reflow {
                         bottom = min(bottom, r.minY)
                     }
                     if rows.count >= 3 {
-                        let region = rows.reduce(CGRect.null) { $0.union(lines[$1].box) }.insetBy(dx: -5, dy: -3)
+                        var region = rows.reduce(CGRect.null) { $0.union(lines[$1].box) }.insetBy(dx: -5, dy: -3)
+                        region.size.height = min(region.height, caption.box.minY - region.minY)
                         inserts[sibling, default: []] += [Paragraph(original: caption.text, role: .caption),
                             Paragraph(original: "表格", role: .table, box: region.intersection(bounds))]
                         consumed.formUnion(rows)
@@ -235,7 +269,7 @@ enum Reflow {
             let text = center.map { lines[$0].text }.joined()
             guard text.contains(#/[=+−∑∈∥∇∝∼√∫|]/#) || (text.count < 90 && center.count >= 3) else { continue }
             let rect = center.reduce(CGRect.null) { $0.union(lines[$1].box) }
-            let crop = CGRect(x: line.box.maxX-column-3, y: rect.minY-4, width: column+6, height: rect.height+8).intersection(bounds)
+            let crop = CGRect(x: line.box.maxX-column-3, y: rect.minY-3, width: column+6, height: rect.height+4).intersection(bounds)
             inserts[center[0], default: []].append(Paragraph(original: "公式", role: .formula, box: crop))
             consumed.formUnion(center)
         }
@@ -283,12 +317,15 @@ enum Reflow {
         func flush() {
             guard !run.isEmpty else { return }
             if references {
-                output.append(Paragraph(original: run.map(\.text).joined(separator: " ").replacing(#/- (?=[a-z])/#, with: ""), role: .body))
+                let text = run.map(\.text).joined(separator: " ").replacing(#/- (?=[a-z])/#, with: "")
+                    .replacing(#/(https?:) +\/\//#) { String($0.1) + "//" }
+                output.append(Paragraph(original: text, role: .body))
             } else {
                 var parts = [Paragraph]()
-                for text in PDFText.paragraphs(run) {
+                let isCaption = role(run[0].text) == .caption
+                for text in PDFText.paragraphs(run, compounds: compounds, caption: isCaption) {
                     let next = Paragraph(original: text, role: role(text))
-                    if let last = parts.last, last.original.count > 20, let merged = joined(last, next) {
+                    if let last = parts.last, last.original.count > 20, let merged = joined(last, next, sameRun: true) {
                         parts[parts.count-1] = merged
                     } else {
                         parts.append(next)
@@ -315,12 +352,22 @@ enum Reflow {
                 if line.text.contains(referenceHeading) { references = true }
                 continue
             }
-            if kind == .caption || line.text.contains(#/(?i)^(?:(?:abstract|keywords)\b|[•–]\s+)/#) { flush() }
-            if run.first?.text.contains(#/(?i)^abstract/#) != true, let last = run.last, line.box.midY < last.box.midY - 4,
-               analysis.startsParagraph(at: line.box), last.text.last.map({ ".!?。".contains($0) }) == true { flush() }
+            if kind == .caption || line.text.contains(#/(?i)^(?:(?:abstract|keywords)\b|[•–]\s+|\d+\.\s+[a-z])/#) { flush() }
+            if let start = run.first, let last = run.last {
+                let dy = last.box.midY - line.box.midY
+                let h = max(last.box.height, line.box.height)
+                if role(start.text) == .caption {
+                    // Do not let caption grouping consume the paragraphs below the figure.
+                    if dy > 1.63 * h || dy < -0.45 * h { flush() }
+                } else if !start.text.contains(#/(?i)^abstract/#), dy > 4,
+                          analysis.startsParagraph(at: line.box), last.text.last.map({ ".!?。".contains($0) }) == true {
+                    flush()
+                }
+            }
             if let last = run.last, abs(line.box.midY-last.box.midY) < min(line.box.height,last.box.height)*0.42,
                 line.box.minX - last.box.maxX < 17 {
-                run[run.count-1] = Line(text: last.text + " " + line.text, box: line.box.union(last.box))
+                let separator = line.text.hasPrefix("_{") || line.text.hasPrefix("^{") ? "" : " "
+                run[run.count-1] = Line(text: last.text + separator + line.text, box: line.box.union(last.box))
             } else { run.append(line) }
         }
         flush()
@@ -334,8 +381,33 @@ private extension CGRect {
 
 /// Vision supplies block boundaries, while the PDF text layer supplies the actual glyphs.
 struct PageAnalysis {
-    static let fusedWords = #/[A-Za-z]{30,}/#
-    var spacing = [String: String]()
+    static let fusedWords = #/[A-Za-z]{19,}|[a-zA-Z]{6,}\[[0-9]+|[a-z]{5,}[A-Z][a-z]+\d/#
+    var spacing = [String]()
+
+    func restoreSpacing(_ line: String) -> String {
+        let compact = line.replacing(" ", with: "")
+        if let repaired = spacing.first(where: { $0.replacing(" ", with: "") == compact }) { return repaired }
+        // Vision may disagree on just a bracket, ligature or line break. Only use
+        // word boundaries where the entire sequence of letters matches the PDF.
+        let ocr = spacing.joined(separator: " ")
+        let letters = ocr.replacing(" ", with: "")
+        let restored = line.replacing(#/[A-Za-z][A-Za-z0-9]{8,}/#) { match in
+            let word = String(match.output)
+            guard let r = letters.range(of: word) else { return word }
+            let start = letters.distance(from: letters.startIndex, to: r.lowerBound)
+            var n = 0, result = ""
+            for c in ocr {
+                if n >= start && (!result.isEmpty || c != " ") { result.append(c) }
+                if c != " " { n += 1 }
+                if n == start + word.count { break }
+            }
+            return result
+        }
+        return restored.replacing(#/\p{L}(?=\[\d)/#) { String($0.output) + " " }
+            .replacing(#/\b(and|or|the)(?=[A-Z][A-Z])/#) { String($0.1) + " " }
+            .replacing(#/,(?=[A-Za-z])/#, with: ", ")
+            .replacing(#/\.(?=[A-Z][a-z]{2})/#, with: ". ")
+    }
     var text = [PDFText.Line]()
     var paragraphs = [CGRect]()
     var tables = [CGRect]()
@@ -371,7 +443,7 @@ struct PageAnalysis {
                     // Borrow only spaces from Vision when every PDF character agrees.
                     for line in p.lines {
                         let text = PDFText.normalize(line.transcript)
-                        result.spacing[text.replacing(" ", with: "")] = text
+                        result.spacing.append(text)
                     }
                 }
             }
