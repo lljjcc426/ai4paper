@@ -12,8 +12,9 @@ struct PageFlow {
     init(_ input: [Line], bounds: CGRect) {
         let mid = bounds.midX
         let prose = input.filter {
-            $0.text.count >= 30 && $0.box.width > bounds.width * 0.23 && $0.box.height >= 7 &&
-                $0.text.filter(\.isLetter).count > 20
+            $0.box.width > bounds.width * 0.23 && $0.box.height >= 7 &&
+                (($0.text.count >= 30 && $0.text.filter(\.isLetter).count > 20) ||
+                 ($0.text.count >= 12 && $0.text.contains(#/\p{Han}{6}/#)))
         }
         let l = prose.filter { $0.box.maxX < mid - 1 }
         let r = prose.filter { $0.box.minX > mid + 1 }
@@ -134,7 +135,9 @@ struct PageFlow {
                (0.6...1.5).contains((last.box.midY-next.box.midY)/last.box.height),
                next.box.minX > last.box.minX + last.box.height * 0.5,
                next.box.width < last.box.width * 0.84,
-               next.box.midY-lines[i+1].box.midY > 1.27 * next.box.height {
+               (next.box.midY - lines[i+1].box.midY > 1.27 * next.box.height ||
+                (next.box.height > lines[i+1].box.height * 1.06 && next.box.minX > last.box.minX + next.box.height &&
+                 next.box.midY - lines[i+1].box.midY > 1.1 * next.box.height)) {
                 result[result.count-1].text += " " + next.text
             } else { result.append(next) }
         }

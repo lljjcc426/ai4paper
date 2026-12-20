@@ -240,33 +240,40 @@ struct RootView: View {
             }
             // Keep the open paper and transcript alive while browsing the library.
             ZStack {
-                Group {
-                    if let paper = w.opened {
-                        GeometryReader { proxy in
-                            let width = proxy.size.width
-                            let chatWidth = min(width - 448, max(328, (width * ratio).rounded()))
-                            HStack(spacing: 0) {
-                                ChatView().frame(width: chatWidth)
-                                ReaderView(paper: paper, reader: w.reader).id(ObjectIdentifier(w.reader)).paperPane()
-                            }
-                            .overlay(alignment: .leading) {
-                                Rectangle().fill(Color.clear).frame(width: 9).contentShape(Rectangle())
-                                    .overlay {
-                                        Capsule().fill(Color.inkBlue.opacity(hoverDivider || dragStart != nil ? 0.72 : 0))
-                                            .frame(width: 3, height: 48)
-                                    }
-                                    .onHover { inside in
-                                        hoverDivider = inside
-                                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                                    }
-                                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { value in
-                                        if dragStart == nil { dragStart = chatWidth }
-                                        ratio = max(328, min(width - 448, (dragStart ?? chatWidth) + value.translation.width)) / width
-                                    }.onEnded { _ in dragStart = nil })
-                                    .offset(x: chatWidth - 5)
-                            }
+                // Keep one transcript and composer alive when the reader changes width.
+                GeometryReader { proxy in
+                    let width = proxy.size.width
+                    let visible = w.opened != nil
+                    let split = min(width - 448, max(328, (width * ratio).rounded()))
+                    let chatWidth = visible ? split : width
+                    HStack(spacing: 0) {
+                        ChatView().frame(width: chatWidth)
+                        if let paper = w.loadedPaper {
+                            ReaderView(paper: paper, reader: w.reader).id(ObjectIdentifier(w.reader)).paperPane()
+                                .frame(width: width - split)
+                                .frame(width: visible ? width - split : 0, alignment: .leading)
+                                .opacity(visible ? 1 : 0)
+                                .allowsHitTesting(visible).accessibilityHidden(!visible).disabled(!visible)
                         }
-                    } else { ChatView() }
+                    }
+                    .overlay(alignment: .leading) {
+                        if visible {
+                            Rectangle().fill(Color.clear).frame(width: 9).contentShape(Rectangle())
+                                .overlay {
+                                    Capsule().fill(Color.inkBlue.opacity(hoverDivider || dragStart != nil ? 0.72 : 0))
+                                        .frame(width: 3, height: 48)
+                                }
+                                .onHover { inside in
+                                    hoverDivider = inside
+                                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                                }
+                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { value in
+                                    if dragStart == nil { dragStart = chatWidth }
+                                    ratio = max(328, min(width - 448, (dragStart ?? chatWidth) + value.translation.width)) / width
+                                }.onEnded { _ in dragStart = nil })
+                                .offset(x: chatWidth - 5)
+                        }
+                    }
                 }
                 .opacity(w.shelf == nil ? 1 : 0)
                 .allowsHitTesting(w.shelf == nil)

@@ -22,7 +22,7 @@ struct AnswerBody: View {
     var body: some View {
         if !failed && (text.contains(#"\("#) || text.contains(#"\["#) || text.contains("$") || text.contains("```") || text.contains(#/(?m)^\s*\|?\s*:?-{2,}:?\s*\|\s*:?-{2,}/#)) {
             AnswerView(text: text, height: $height, failed: $failed)
-                .frame(maxWidth: .infinity).frame(height: height)
+                .frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
         } else {
             let formatted = text.replacingOccurrences(of: #"(?m)^#{1,5} (.+)$"#, with: "**$1**", options: .regularExpression)
             let markdown = try? AttributedString(markdown: formatted, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
@@ -73,7 +73,18 @@ struct AnswerView: NSViewRepresentable {
         let coordinator = context.coordinator
         let changed = text != coordinator.owner.text
         coordinator.owner = self
-        if changed && coordinator.ready { coordinator.render(in: web) }
+        if changed {
+            coordinator.sizes.removeAll()
+            if coordinator.ready { coordinator.render(in: web) }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: WKWebView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        // On a pane toggle, fit the last measurement for that width in the first
+        // layout pass. WebKit only reports the new line wraps on the next frame.
+        let known = context.coordinator.sizes.last { abs($0.width - width) < 0.5 }
+        return CGSize(width: width, height: known?.height ?? height)
     }
 
     static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
@@ -84,6 +95,7 @@ struct AnswerView: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var owner: AnswerView
         var ready = false
+        var sizes = [CGSize]()
         init(_ owner: AnswerView) { self.owner = owner }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -98,7 +110,12 @@ struct AnswerView: NSViewRepresentable {
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            if let h = message.body as? CGFloat, h > 2, h != owner.height { owner.height = h }
+            guard let size = message.body as? [String: CGFloat], let width = size["width"],
+                  let h = size["height"], width > 0, h > 2 else { return }
+            sizes.removeAll { $0.width == width }
+            if sizes.count == 2 { sizes.removeFirst() }
+            sizes.append(CGSize(width: width, height: h))
+            if h != owner.height { owner.height = h }
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {

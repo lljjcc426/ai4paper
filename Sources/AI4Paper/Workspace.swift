@@ -169,6 +169,8 @@ final class Workspace {
     }
     var project: Paper? { chat.projectID.flatMap(library.paper) }
     var opened: Paper? { chat.reader.flatMap(library.paper) }
+    var loadedPaper: Paper? { reader.paperID.flatMap(library.paper) }
+    var paperToReopen: Paper? { opened == nil ? loadedPaper ?? project ?? attachments.first : nil }
     var attachments: [Paper] { chat.attachments.compactMap(library.paper) }
     var selection: Quote?
     var draggedQuote: Quote?
@@ -270,6 +272,7 @@ final class Workspace {
             return
         }
         save()
+        selection = nil
         let next = Conversation()
         if windowChat != nil {
             library.chats.append(next)
@@ -379,7 +382,7 @@ final class Workspace {
         if chat.reader != paper.id {
             save()
             chat.reader = paper.id
-            restoreReader()
+            if reader.paperID != paper.id { restoreReader() }
         }
         if let page { reader.go(to: page) }
         updatePaper(paper.id) { $0.opened = Date() }
@@ -387,9 +390,13 @@ final class Workspace {
     }
 
     func closeReader() {
-        save()
+        // Collapse this pane without tearing down the document and its reading position.
+        selection = nil
+        reader.target = nil
+        reader.clipping = false
+        reader.screenshotTranslation = false
+        reader.searchOpen = false
         chat.reader = nil
-        restoreReader()
         save()
     }
 

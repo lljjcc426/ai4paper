@@ -15,9 +15,9 @@ struct ChatView: View {
                     Text((w.chat.archived == true ? "已归档 · " : "") + w.chat.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).help(w.chat.title)
                 }
                 Spacer(minLength: 0)
-                if !w.chat.untouched || w.opened == nil && (w.project ?? w.attachments.first) != nil {
+                if !w.chat.untouched || w.paperToReopen != nil {
                     HStack(spacing: 3) {
-                        if w.opened == nil, let paper = w.project ?? w.attachments.first {
+                        if let paper = w.paperToReopen {
                             IconButton("rectangle.righthalf.inset.filled", "显示原文") { w.show(paper) }
                         }
                         if !w.chat.untouched {
@@ -112,36 +112,15 @@ struct Transcript: View {
 
     var body: some View {
         ScrollView {
+            // Measure each turn together. Estimating the question and its much taller
+            // web answer as equal-height rows leaves phantom space after a resize.
+            let messages = w.chat.messages
             LazyVStack(alignment: .leading, spacing: 22) {
-                ForEach(w.chat.messages) { message in
-                    if message.isAnswer {
-                        AssistantMessage(text: message.text, model: message.model ?? "", sources: message.papers,
-                                         activity: message.activity, branch: { w.branch(w.chat, through: message.id) })
-                    } else {
-                        VStack(alignment: .trailing, spacing: 7) {
-                            ForEach(message.papers) { ref in
-                                Button {
-                                    if let paper = w.library.paper(ref.id) { w.show(paper, at: ref.page) }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "doc.richtext").foregroundStyle(.red)
-                                        Text(ref.title).lineLimit(1).truncationMode(.middle)
-                                        if ref.excerpt { Text("节选").foregroundStyle(.secondary) }
-                                    }.font(.system(size: 12)).padding(6)
-                                }.buttonStyle(HoverButton())
-                            }
-                            ForEach(message.related ?? [], id: \.self) { id in
-                                if let chat = w.library.chats.first(where: { $0.id == id }) {
-                                    Button { w.activate(id) } label: {
-                                        Label(chat.title, systemImage: "at").lineLimit(1)
-                                    }.buttonStyle(.link).font(.caption)
-                                }
-                            }
-                            ForEach(message.quotes) { quote in QuoteRow(quote: quote) }
-                            Text(message.text).font(.system(size: 15)).lineSpacing(4).textSelection(.enabled)
-                                .padding(.horizontal, 14).padding(.vertical, 11)
-                                .background(Color.inkBlue.opacity(0.092), in: RoundedRectangle(cornerRadius: 15))
-                        }.padding(.leading, 13).frame(maxWidth: .infinity, alignment: .trailing)
+                ForEach(0..<((messages.count + 1) / 2), id: \.self) { turn in
+                    VStack(alignment: .leading, spacing: 22) {
+                        ForEach(messages[(turn * 2)...].prefix(2)) { message in
+                            messageView(message)
+                        }
                     }
                 }
                 if let pending = w.reply {
@@ -158,9 +137,8 @@ struct Transcript: View {
                     Button { w.send(retry: true) } label: { ActionLabel(text: "重新发送", icon: "arrow.clockwise") }
                         .buttonStyle(.plain).disabled(w.attaching)
                 }
-                Color.clear.frame(height: 1)
             }.frame(maxWidth: 746, alignment: .leading).padding(.horizontal, 21).padding(.top, 10)
-                .frame(maxWidth: .infinity)
+                .padding(.bottom, 23).frame(maxWidth: .infinity)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -193,6 +171,38 @@ struct Transcript: View {
                     Image(systemName: "arrow.down").frame(width: 30, height: 30).glassPlate(interactive: true)
                 }.buttonStyle(.plain).help("回到最新消息").accessibilityLabel("回到最新消息").padding(.bottom, 8)
             }
+        }
+    }
+
+    @ViewBuilder private func messageView(_ message: Message) -> some View {
+        if message.isAnswer {
+            AssistantMessage(text: message.text, model: message.model ?? "", sources: message.papers,
+                             activity: message.activity, branch: { w.branch(w.chat, through: message.id) })
+        } else {
+            VStack(alignment: .trailing, spacing: 7) {
+                ForEach(message.papers) { ref in
+                    Button {
+                        if let paper = w.library.paper(ref.id) { w.show(paper, at: ref.page) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.richtext").foregroundStyle(.red)
+                            Text(ref.title).lineLimit(1).truncationMode(.middle)
+                            if ref.excerpt { Text("节选").foregroundStyle(.secondary) }
+                        }.font(.system(size: 12)).padding(6)
+                    }.buttonStyle(HoverButton())
+                }
+                ForEach(message.related ?? [], id: \.self) { id in
+                    if let chat = w.library.chats.first(where: { $0.id == id }) {
+                        Button { w.activate(id) } label: {
+                            Label(chat.title, systemImage: "at").lineLimit(1)
+                        }.buttonStyle(.link).font(.caption)
+                    }
+                }
+                ForEach(message.quotes) { quote in QuoteRow(quote: quote) }
+                Text(message.text).font(.system(size: 15)).lineSpacing(4).textSelection(.enabled)
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                    .background(Color.inkBlue.opacity(0.092), in: RoundedRectangle(cornerRadius: 15))
+            }.padding(.leading, 13).frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }

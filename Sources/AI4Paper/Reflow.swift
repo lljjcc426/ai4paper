@@ -15,7 +15,10 @@ enum Reflow {
         func margin(_ line: Line, _ bounds: CGRect) -> String? {
             let y = (line.box.midY - bounds.minY) / bounds.height
             guard (y < 0.085 || y > 0.865), line.text.count < 80 else { return nil }
-            return line.text.replacing(#/^\d+\s+|\s+\d+$/#, with: "")
+            // The same words in an illustration or table can occur near the page edge.
+            // Only repeated text at the same baseline is a running header/footer.
+            let text = line.text.replacing(#/^\d+\s+|\s+\d+$/#, with: "")
+            return "\(Int((y * 100).rounded())) \(text)"
         }
         var margins = [String: Int]()
         var extracted = [[Line]]()
@@ -29,7 +32,9 @@ enum Reflow {
         }
         // A compound repeated elsewhere in the paper is stronger evidence than a line-end hyphen.
         let compounds = Set(extracted.joined().flatMap { line in
-            line.text.matches(of: #/[A-Za-z]+-[A-Za-z]+|[A-Za-z]*[a-z][A-Z][A-Za-z]+/#).map { $0.output.lowercased() }
+            // Look ahead so adjacent pairs in a multi-hyphen term are all recorded.
+            line.text.matches(of: #/[A-Za-z]+-(?=([A-Za-z]+))|[A-Za-z]*[a-z][A-Z][A-Za-z]+/#)
+                .map { ($0.output.0 + ($0.1 ?? "")).lowercased() }
         })
         for i in 0..<pdf.pageCount {
             try Task.checkCancellation()
@@ -77,13 +82,13 @@ enum Reflow {
             }
             pages.append(blocks)
         }
-        joinContinuations(&pages)
+        joinContinuations(&pages, compounds: compounds)
         reconcileScripts(&pages)
         for p in pages.indices {
             for i in pages[p].indices where pages[p][i].original.contains("http") {
                 pages[p][i].original = pages[p][i].original
                     .replacing(#/(https?:) +\/\//#) { String($0.1) + "//" }
-                    .replacing(#/(https?:\/\/\S+[\/=]) +(?=[a-zA-Z0-9]+[\/\.])/#) { String($0.1) }
+                    .replacing(#/(https?:\/\/\S+[\/=]) +(?=[a-zA-Z0-9_-]+[\/\.])/#) { String($0.1) }
             }
         }
         // Match the final paragraphs, including text continued from another column or page.
@@ -141,16 +146,16 @@ enum Reflow {
         }
     }
 
-    static func joinContinuations(_ pages: inout [[Paragraph]]) {
+    static func joinContinuations(_ pages: inout [[Paragraph]], compounds: Set<String> = []) {
         let floats: Set<Role?> = [.figure, .table, .caption, .tableRow]
         // A floating figure, table or author note can interrupt a sentence.
         func floating(_ block: Paragraph) -> Bool {
-            floats.contains(block.role) || (block.role == .body && block.original.contains(#/^\^\{[†‡∗*]\}\s*[A-Z]/#))
+            floats.contains(block.role) || (block.role == .body && block.original.contains(#/^\^\{(?:[†‡∗*]|\d{1,2})\}\s*\p{L}/#))
         }
         for p in pages.indices {
             var following: Int?
             for j in pages[p].indices.reversed() where !floating(pages[p][j]) {
-                if let k = following, k > j + 1, let merged = joined(pages[p][j], pages[p][k]) {
+                if let k = following, k > j + 1, let merged = joined(pages[p][j], pages[p][k], compounds: compounds) {
                     pages[p][j] = merged
                     pages[p].remove(at: k)
                 }
@@ -169,7 +174,7 @@ enum Reflow {
             if continuedEntry {
                 let hyphen = previous.original.hasSuffix("-")
                 pages[p][j].original = (hyphen ? String(previous.original.dropLast()) : previous.original + " ") + first.original
-            } else if let merged = joined(previous, first) {
+            } else if let merged = joined(previous, first, compounds: compounds) {
                 pages[p][j] = merged
             } else { continue }
             pages[p][j].endPage = first.endPage ?? (i + 1)
@@ -177,16 +182,13 @@ enum Reflow {
         }
     }
 
-    private static func joined(_ previous: Paragraph, _ next: Paragraph, sameRun: Bool = false) -> Paragraph? {
+    private static func joined(_ previous: Paragraph, _ next: Paragraph, compounds: Set<String>, sameRun: Bool = false) -> Paragraph? {
         guard (previous.role == .body || (sameRun && previous.role == .caption)), next.role == .body,
               previous.translation == nil, next.translation == nil,
               let end = previous.original.last, !".!?。！？:".contains(end),
-              next.original.first?.isLowercase == true || "-,;(∈".contains(end) || next.original.hasPrefix("(") || (sameRun && next.original.contains(#/^[A-Z]{2,}\b/#)) else { return nil }
+              next.original.first?.isLowercase == true || "-,;(∈".contains(end) || next.original.hasPrefix("(") || (sameRun && next.original.contains(#/^(?:[A-Z]{2,}\b|[A-Za-zΑ-ω]\s*=)/#)) else { return nil }
         var combined = previous
-        if end == "-" {
-            if next.original.first?.isLowercase == true { combined.original.removeLast() }
-        } else { combined.original += " " }
-        combined.original += next.original
+        PDFText.joinLine(next.original, to: &combined.original, compounds: compounds)
         return combined
     }
 
@@ -279,15 +281,30 @@ enum Reflow {
             let caption = lines[index]
             let table = caption.text.lowercased().hasPrefix("table") || caption.text.hasPrefix("表")
             let x = caption.box.minX
-            let right = lines.filter { abs($0.box.midY - caption.box.midY) < 3 && $0.box.minX < caption.box.maxX + 14 }
-                .map(\.box.maxX).max() ?? caption.box.maxX
-            let across = twoColumns && x < bounds.midX - 14 && right > bounds.midX + 14
-            let width = max(column, across ? (bounds.midX - x) * 2 : right - x)
-            let centered = abs(caption.box.midX - bounds.midX) < 10 && !twoColumns
-            let span = CGRect(x: (centered ? bounds.midX - width/2 : x) - 12, y: bounds.minY,
-                              width: width + 24, height: bounds.height).intersection(bounds)
-            let nearby = lines.indices.filter { span.insetBy(dx: 10, dy: 0).intersects(lines[$0].box) }
+            // A centered caption can be much narrower than its illustration. Use the
+            // text margins for the crop, with a hard stop at the opposite column.
+            let across = twoColumns && x < bounds.midX && caption.box.maxX > bounds.midX
+            let width = across ? flow.right + column - flow.left : max(column, caption.box.width)
+            let origin: CGFloat
+            if across { origin = flow.left }
+            else if twoColumns { origin = flow.startX(caption) }
+            else if abs(caption.box.midX - bounds.midX) < 10 { origin = bounds.midX - width / 2 }
+            else { origin = x }
+            var span = CGRect(x: min(origin, x) - 12, y: bounds.minY,
+                              width: max(origin + width, caption.box.maxX) - min(origin, x) + 24,
+                              height: bounds.height).intersection(bounds)
+            if let gutter = flow.gutter, !across {
+                if caption.box.midX < gutter { span.size.width = gutter - span.minX }
+                else { span = span.intersection(CGRect(x: gutter, y: bounds.minY, width: bounds.width / 2, height: bounds.height)) }
+            }
+            let nearby = lines.indices.filter { span.insetBy(dx: 2, dy: 0).intersects(lines[$0].box) }
             if table {
+                // Captions can be *below* the table. Do not consume the paragraph
+                // following one as a second, unruled table.
+                if inserts.values.joined().contains(where: { block in
+                    guard block.role == .table, let box = block.box else { return false }
+                    return span.contains(box.center) && (-3...caption.box.height * 2).contains(box.minY - caption.box.maxY)
+                }) { continue }
 
                 // Narrow tables inset beside a paragraph can precede their own caption in PDFKit order.
                 if !twoColumns, width > caption.box.width * 1.24, let sibling = lines.indices.first(where: {
@@ -382,28 +399,31 @@ enum Reflow {
             let bottom = caption.box.maxY + 1
             var top = inserts.values.joined().compactMap(\.box).filter { $0.intersects(span) && $0.minY > bottom }
                 .map(\.minY).min() ?? headerBottom ?? bounds.maxY - 16
-            let isolated = captions.count == 1 && !lines.contains {
-                ($0.box.maxY < bottom - 60 && $0.text.count > 40) ||
-                ($0.box.minY > bottom && $0.text.contains(#/(?i)^(?:appendix|abstract|introduction)$/#)) ||
-                ($0.box.minY > bottom && $0.box.width > width * 0.8 && $0.box.height >= caption.box.height * 0.78 &&
-                    $0.text.count > 60 && $0.text.filter(\.isLetter).count > 40)
-            }
-            for k in nearby where !isolated && lines[k].box.midY > bottom {
-                let line = lines[k]
-                // Smaller type and quoted prompts in a diagram are labels, even if they span the page.
-                let label = line.box.height < caption.box.height * 0.85 ||
-                    line.text.hasPrefix("“") || line.text.matches(of: #/[_^]\{[^}]*\}/#).count >= 3
+            // Even a full line in a narrow column may have only a few words.
+            // Follow aligned prose to its short last line, including a broken word.
+            let above = nearby.filter { lines[$0].box.midY > bottom }.sorted { lines[$0].box.midY > lines[$1].box.midY }
+            var lastBody = [CGFloat: CGRect]()
+            for k in above {
+                let line = lines[k], box = line.box
+                let margin = flow.startX(line)
+                let label = box.height < caption.box.height * 0.85 || line.text.hasPrefix("“")
+                    || line.text.matches(of: #/[_^]\{[^}]*\}/#).count >= 3
+                let aligned = abs(box.minX - margin) < box.height * 1.5
+                let tail = lastBody[margin].map { (0.55...1.65).contains(($0.midY - box.midY) / $0.height) } ?? false
+                // Separated panel labels can share a PDF text run across the page.
+                let dense = CGFloat(line.text.filter { !$0.isWhitespace }.count) * box.height * 1.1 >= box.width
+                let prose = aligned && (tail || (dense && box.width > column * 0.68 && line.text.filter(\.isLetter).count >= 12))
+                if !label && prose { lastBody[margin] = box }
                 if consumed.contains(k) || captions.contains(k) || line.text.contains("@")
                     || (number == 1 && line.text.contains(#/\b(University|Institute|Laboratory|Lab)\b/#))
-                    || line.text == title || (line.box.height > caption.box.height && role(line.text) == .heading)
-                    || (!label && ((line.box.width > width * 0.72 && line.text.count > 52)
-                        || (line.text.count > 18 && line.text.hasSuffix(".")))) {
-                    top = min(top, line.box.minY - 1)
+                    || line.text == title || (box.height > caption.box.height && role(line.text) == .heading)
+                    || (!label && (prose || (line.text.count > 18 && line.text.hasSuffix(".")))) {
+                    top = min(top, box.minY - 1)
                 }
             }
             guard top - bottom > 22 else { continue }
             let area = CGRect(x: span.minX, y: bottom, width: span.width, height: top-bottom)
-            guard let crop = analysis.inkBounds(in: area, maxGap: isolated || top == (headerBottom ?? bounds.maxY - 16) ? area.height : 32), crop.height > 18 else { continue }
+            guard let crop = analysis.inkBounds(in: area, maxGap: top == (headerBottom ?? bounds.maxY - 16) ? area.height : 32), crop.height > 18 else { continue }
             let labels = nearby.filter {
                 let line = lines[$0]
                 return crop.insetBy(dx: -2, dy: -2).contains(line.box.center) ||
@@ -506,15 +526,22 @@ enum Reflow {
 
         var output = [Paragraph]()
         var run = [Line]()
-        let citation = #/^(?:\d{1,3}\.|\[\d{1,3}\])(?:\s|$)/#
+        let citation = #/^(?:\d{1,3}\.\s|\[\d{1,3}\](?:\s|$))/#
         let referenceHeading = #/(?i)^(references|bibliography|参考文献)$/#
         let hasHeading = lines.contains { $0.text.contains(referenceHeading) }
         var references = previous?.role == .reference || (!hasHeading &&
             lines.first?.text.contains(citation) == true && lines.filter { $0.text.contains(citation) && $0.text.contains(",") }.count >= 4)
         let numbered = lines.contains { $0.text.contains(citation) }
+        func footnote(_ line: Line) -> Bool {
+            line.box.midY < bounds.minY + 0.22 * bounds.height && line.text.contains(#/^\^\{\d{1,2}\}\s*\p{L}/#)
+        }
         func flush() {
             guard !run.isEmpty else { return }
-            if references {
+            if footnote(run[0]) {
+                var text = ""
+                for line in run { PDFText.joinLine(line.text, to: &text, compounds: compounds) }
+                output.append(Paragraph(original: text, role: .body))
+            } else if references {
                 // A hanging reference can be emitted in multiple horizontal strips.
                 if flow.gutter == nil {
                     run.sort { a, b in
@@ -532,7 +559,8 @@ enum Reflow {
                 let isCaption = role(run[0].text) == .caption
                 for text in PDFText.paragraphs(run, compounds: compounds, caption: isCaption) {
                     let next = Paragraph(original: text, role: role(text))
-                    if let last = parts.last, last.original.count > 20, let merged = joined(last, next, sameRun: true) {
+                    if let last = parts.last, last.original.count > 20 || last.original.hasSuffix("-"),
+                       let merged = joined(last, next, compounds: compounds, sameRun: true) {
                         parts[parts.count-1] = merged
                     } else {
                         parts.append(next)
@@ -564,11 +592,11 @@ enum Reflow {
                 if line.text.contains(referenceHeading) { references = true }
                 continue
             }
-            if kind == .caption || line.text.contains(#/(?i)^(?:(?:abstract|keywords)\b|[•–]\s+|[♦■⋆◆▪]|\d+\.\s+[a-z])/#) { flush() }
+            if footnote(line) || kind == .caption || line.text.contains(#/(?i)^(?:(?:abstract|keywords)\b|[•–]\s+|[♦■⋆◆▪]|\d+\.\s+[a-z])/#) { flush() }
             if let start = run.first, let last = run.last {
                 let dy = last.box.midY - line.box.midY
                 let h = max(last.box.height, line.box.height)
-                if role(start.text) == .caption {
+                if role(start.text) == .caption || footnote(start) {
                     // Do not let caption grouping consume the paragraphs below the figure.
                     if dy > 1.63 * h || dy < -0.45 * h { flush() }
                 } else if !start.text.contains(#/(?i)^abstract/#), dy > 4,

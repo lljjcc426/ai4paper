@@ -16,6 +16,12 @@ import Foundation
     let w = Workspace(files: files)
     #expect(w.chat.projectID == first.id)
     w.chat.attachments = []
+    let reading = w.reader
+    w.closeReader()
+    #expect(w.opened == nil && w.paperToReopen?.id == second.id)
+    w.show(try #require(w.paperToReopen))
+    #expect(w.reader === reading && w.opened?.id == second.id)
+    #expect(w.chat.draft == original.draft && w.chat.attachments.isEmpty)
     w.closeReader()
     w.editChat(original.id) { $0.pinned = true; $0.name = "均值" }
     w.newChat(in: first)

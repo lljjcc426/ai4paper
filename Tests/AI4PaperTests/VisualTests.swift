@@ -141,6 +141,10 @@ import SwiftUI
 
     $$\frac{1}{N^2-N}\sum_{i=1}^N\sum_{\substack{j=1\\j\ne i}}^N(R_{ij}-R'_{ij})^2$$
 
+    | 季节 | 说明 |
+    |---|---|
+    | 春末夏初的花园养护工作 | 清晨浇水，定期检查新叶，及时移除枯枝，雨后注意疏通花盆底部的排水孔。 |
+
     <img src="https://example.org/image">
     """#
     var measured: CGFloat = 0
@@ -161,6 +165,13 @@ import SwiftUI
         """)
     #expect(measured > 100)
     #expect(stats as? String == "4|权重：,随机梯度下降（SGD）|2|1|1|2|0|$literal$|301")
+    let column = try await web.evaluateJavaScript("document.querySelector('td').offsetWidth")
+    #expect((column as? Int ?? 0) >= 95)
+    let narrowHeight = measured
+    web.setFrameSize(NSSize(width: 746, height: 24))
+    for _ in 0..<100 where measured == narrowHeight { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(measured < narrowHeight)
+    #expect(coordinator.sizes.map(\.width) == [301, 746])
 }
 
 @Test func authorFootnotesStayOutsideMathContinuations() {

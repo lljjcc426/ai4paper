@@ -297,3 +297,55 @@ import Testing
     #expect(pages[0].map(\.role) == [.body, .caption, .table])
     #expect(pages[0].first?.original == "The comparison of the two configurations is shown in the table.")
 }
+
+@Test(arguments: [false, true]) func narrowProseAndCenteredCaptionsDoNotSetFigureWidth(spanning: Bool) throws {
+    let bounds = CGRect(x: 0, y: 0, width: 600, height: 800)
+    let raster = try #require(CGContext(data: nil, width: 600, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+                                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+    raster.setFillColor(gray: 1, alpha: 1)
+    raster.fill(bounds)
+    raster.setFillColor(gray: 0, alpha: 1)
+    var lines = [PDFText.Line]()
+    for x in [60, 320] {
+        for i in 0..<6 {
+            let box = CGRect(x: x, y: 708 - i * 12, width: i == 5 ? 70 : 220, height: 11)
+            lines.append(.init(text: i == 5 ? "next section" : "The evaluation includes several tasks", box: box))
+            raster.fill(box)
+        }
+    }
+    let figure = CGRect(x: 65, y: 495, width: spanning ? 470 : 210, height: 130)
+    raster.fill(figure)
+    lines.append(.init(text: "left      middle      right", box: CGRect(x: 66, y: 590, width: figure.width - 2, height: 10)))
+    lines.append(.init(text: "Figure 1: Overview.", box: CGRect(x: figure.midX - 65, y: 470, width: 130, height: 10)))
+    let blocks = Reflow.layout(lines: lines, bounds: bounds, title: "", number: 2,
+                               analysis: PageAnalysis(raster: raster, bounds: bounds))
+    let crop = try #require(blocks.first { $0.role == .figure }?.box)
+    #expect(crop.contains(figure) && crop.height < 140)
+    #expect(blocks.filter { $0.role == .body && $0.original.contains("next section") }.count == 2)
+    #expect(!blocks.contains { $0.original.contains("middle") && $0.role == .body })
+}
+
+@Test func footnoteAndSpanningFigureDoNotBreakCompoundAtPageBoundary() {
+    var pages = [[Paragraph(original: "We use a task-", role: .body),
+                  Paragraph(original: "^{1}Further details are online.", role: .body)],
+                 [Paragraph(original: "Figure 2: Overview.", role: .caption),
+                  Paragraph(original: "specific judge.", role: .body)]]
+    Reflow.joinContinuations(&pages, compounds: ["task-specific"])
+    #expect(pages[0][0].original == "We use a task-specific judge.")
+    #expect(pages[0][0].endPage == 2)
+    #expect(pages[0].count == 2 && pages[1].map(\.role) == [.caption])
+}
+
+@Test func captionBelowTableDoesNotTurnNumericProseIntoAnotherTable() {
+    func line(_ text: String, _ y: CGFloat) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: 60, y: y, width: 480, height: 10))
+    }
+    let lines = [line("Method and results", 460), line("First 132", 447), line("Second 231", 434),
+                 line("Table 1: Scores.", 412), line("We evaluate on 132 examples", 382),
+                 line("with 12 experts and 50 training runs", 369), line("for the 2024 benchmark.", 356)]
+    let grid = CGRect(x: 52, y: 430, width: 496, height: 46)
+    let page = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
+                             title: "", number: 3, analysis: PageAnalysis(tables: [grid]))
+    #expect(page.filter { $0.role == .table }.count == 1)
+    #expect(page.last?.role == .body && page.last?.original.contains("2024 benchmark") == true)
+}

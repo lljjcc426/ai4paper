@@ -19,8 +19,9 @@ blockquote{padding-left:.8em;border-left:3px solid var(--rule);color:var(--quiet
 hr{border:0;border-top:1px solid var(--rule)}
 pre,code{font:13px/1.6 ui-monospace,monospace;background:#868b9919;border-radius:5px;padding:2px 4px}
 pre{padding:10px 12px;border-radius:10px;overflow:auto}pre code{padding:0;background:none}
-table{display:block;overflow:auto;border-collapse:collapse;font-size:.92em}
-th,td{text-align:left;padding:.32em .65em;border:1px solid var(--rule)}
+table{display:block;overflow-x:auto;border-collapse:collapse;font-size:.92em}
+th,td{text-align:left;vertical-align:top;padding:.32em .65em;border:1px solid var(--rule);min-width:5em}
+tr>:first-child{min-width:7.5em}
 math{font:1.06em 'STIX Two Math','STIXGeneral',math}
 mtd{padding-block:.32em}
 mtable[columnalign="right left"]>mtr>mtd:first-child{text-align:right;padding-right:0}
@@ -107,7 +108,8 @@ function render(source){
 }
 window.addEventListener('resize',fit)
 new ResizeObserver(()=>{
-  window.webkit.messageHandlers.answer.postMessage(Math.ceil(answer.getBoundingClientRect().height))
+  const {width,height}=answer.getBoundingClientRect()
+  window.webkit.messageHandlers.answer.postMessage({width,height:Math.ceil(height)})
 }).observe(answer)
 document.addEventListener('copy',event=>{
   const selection=getSelection()

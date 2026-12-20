@@ -276,8 +276,11 @@ struct ReaderView: View {
                 reader.clipping = true
             } label: { toolLabel("viewfinder", "截图翻译", compact: compact) }
                 .help("框选 PDF，并将图片和翻译要求添加到对话")
-            Button { appearance.toggle() } label: { toolLabel("textformat", "文字", compact: compact) }
-                .help("文字设置").popover(isPresented: $appearance, arrowEdge: .bottom) {
+            Button { appearance.toggle() } label: {
+                Text("格式").font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 6).frame(height: 28)
+            }
+                .help("调整字号、行距和栏宽").popover(isPresented: $appearance, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack {
                             Text("字号")

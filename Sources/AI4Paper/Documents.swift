@@ -235,6 +235,21 @@ enum PDFText {
         return String(result.joined(separator: " ").prefix(240))
     }
 
+    // A line, column and page break must all apply the same hyphenation rule.
+    static func joinLine(_ part: String, to buffer: inout String, compounds: Set<String>) {
+        if buffer.isEmpty { buffer = part; return }
+        if buffer.hasSuffix("-"), part.first?.isLetter == true {
+            let leftWord = buffer.suffix(80).firstMatch(of: #/[A-Za-z]+-$/#)?.output.lowercased() ?? ""
+            let rightWord = part.prefix(while: \.isLetter).lowercased()
+            let joined = leftWord.dropLast() + rightWord
+            if !compounds.contains(leftWord + rightWord),
+               part.first?.isLowercase == true || compounds.contains(String(joined)) { buffer.removeLast() }
+        } else if buffer.last?.isASCII == true || part.first?.isASCII == true {
+            buffer += " "
+        }
+        buffer += part
+    }
+
     static func paragraphs(_ lines: [Line], compounds: Set<String> = [], caption: Bool = false,
                            onParagraph: ((String, ArraySlice<Line>) -> Void)? = nil) -> [String] {
         var first = 0
@@ -270,17 +285,8 @@ enum PDFText {
             } else {
                 left = min(left, box.minX)
                 right = max(right, box.maxX)
-                if buffer.hasSuffix("-"), line.text.first?.isLetter == true {
-                    let leftWord = buffer.suffix(80).firstMatch(of: #/[A-Za-z]+-$/#)?.output.lowercased() ?? ""
-                    let rightWord = line.text.prefix(while: \.isLetter).lowercased()
-                    let joined = leftWord.dropLast() + rightWord
-                    if !compounds.contains(leftWord + rightWord),
-                       line.text.first?.isLowercase == true || compounds.contains(String(joined)) { buffer.removeLast() }
-                } else if buffer.last?.isASCII == true || line.text.first?.isASCII == true {
-                    buffer += " "
-                }
             }
-            buffer += line.text
+            joinLine(line.text, to: &buffer, compounds: compounds)
             previous = line
         }
         if !buffer.isEmpty {
