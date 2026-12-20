@@ -39,11 +39,15 @@ final class PendingReply {
         }
         return sources
     }
-    var summary = ""
 
     func receive(_ event: AnswerEvent) {
         switch event {
+        case .plan(let tasks): activity.plan = tasks
         case .usage(let usage): activity.usage = usage
+        case .searchUsage(let usage):
+            let prev = activity.searchUsage
+            activity.searchUsage = ModelUsage(input: usage.input + (prev?.input ?? 0), cached: usage.cached + (prev?.cached ?? 0),
+                                              output: usage.output + (prev?.output ?? 0))
         case .tool(let label, let sources):
             var found = recalled ?? []
             for source in sources where !found.contains(where: { $0.id == source.id }) { found.append(source) }
@@ -58,16 +62,17 @@ final class PendingReply {
                 status = label
             }
         case .summary(let value):
-            summary = value
+            activity.summary = value
         case .text(let text):
+            if !text.isEmpty && activity.firstTextMS == nil { activity.firstTextMS = Int(Date().timeIntervalSince(started) * 1000) }
             if !text.isEmpty, status != "正在生成回答" { receive(.status("正在生成回答")) }
             partial = text
         }
     }
 
-    func finish() -> AnswerActivity {
-        if status != "正在生成回答" { activity.steps.append(status) }
-        if !summary.isEmpty { activity.steps.append(summary) }
+    func finish(interrupted: Bool = false) -> AnswerActivity {
+        if interrupted { activity.interrupted = true }
+        if status != "正在生成回答" || interrupted { activity.steps.append(status) }
         activity.seconds = Int(Date().timeIntervalSince(started))
         return activity
     }
@@ -85,6 +90,7 @@ private final class SharedLibrary {
     var imports: [(urls: [URL], folder: UUID?, target: UUID?)] = []
     var importProgress: String?
     var loginState: Bool?
+    var models: [ChatModel] = []
     var translationTask: Task<Void, Never>?
     var translating: UUID?
     var translationProgress = ""
@@ -119,6 +125,21 @@ final class Workspace {
     var loginState: Bool? {
         get { shared.loginState }
         set { shared.loginState = newValue }
+    }
+    var models: [ChatModel] { shared.models }
+    var connection: Connection { library.connection.resolved(models) }
+    var selectedModel: ChatModel? {
+        let active = connection
+        return active.provider == .chatGPT ? models.first { $0.id == active.model } : nil
+    }
+    func refreshModels() async {
+        if let list = try? await DesktopSession.models(), !list.isEmpty { shared.models = list }
+    }
+    func configure(_ body: (inout Connection) -> Void) {
+        var active = connection
+        body(&active)
+        library.settings[active.provider.id] = active
+        save()
     }
     var focusComposer = 0
     var focusLibrarySearch = 0
@@ -525,24 +546,34 @@ final class Workspace {
         let selected = messages.last?.related ?? []
         let chats = library.chats
         let projects = memory || !selected.isEmpty ? Dictionary(uniqueKeysWithValues: library.papers.map { ($0.id, $0.title) }) : [:]
-        let online = chat.online == true
+        let connection = self.connection
+        let fastest = connection.effort.map { effort in
+            if let first = selectedModel?.efforts.first { return first == effort }
+            return ["none", "minimal", "low"].contains(effort)
+        } ?? false
+        let policy = WebPolicy(messages.last?.text ?? "", fastest: fastest)
+        let online = policy.enabled
         let endpoint = online ? library.searchEndpoint : nil
         let proxyPort = online ? library.literatureProxyPort : nil
-        let connection = library.connection
         let store = files
-        let pending = PendingReply(model: connection.label)
+        let label = selectedModel.map { $0.name + " · " + ChatModel.effortName(connection.effort ?? $0.recommended) } ?? connection.label
+        let pending = PendingReply(model: label)
+        pending.activity.modelID = connection.model
+        pending.activity.requestedWindow = connection.window
+        pending.activity.effort = connection.effort
         replyErrors[id] = nil
         replies[id] = pending
         pending.task = Task {
             defer { replies[id] = nil }
             do {
-                let (prompt, images, tools) = try await Task.detached {
-                    let papers = try PaperText.load(messages.last?.papers ?? [], files: store)
+                let (prompt, images, tools, omitted, excerpts) = try await Task.detached {
+                    let papers = try PaperText.load(messages.last?.papers ?? [], files: store, identify: online)
                     let query = messages.last?.text ?? ""
                     let records = ChatRecord.allowed(chats, current: id, selected: selected, memory: memory, projects: projects)
-                    let history = Prompt.history(messages.dropLast(), query: query, attachments: Set(papers.map(\.ref.id)))
-                    let tools = ResearchTools(papers: papers, records: records, history: history.omitted, online: online, endpoint: endpoint,
-                                              literatureProxyPort: proxyPort)
+                    let history = Prompt.history(messages.dropLast(), query: query, attachments: papers.map(\.ref.id))
+                    let tools = ResearchTools(papers: papers, records: records, history: history.originals, online: online, endpoint: endpoint,
+                                              literatureProxyPort: proxyPort, required: policy == .required,
+                                              planning: (!fastest && (papers.count > 1 || !history.omitted.isEmpty)) || query.contains("任务清单"))
                     var refs = records.enumerated().compactMap { i, item in
                         item.explicit ? "用户指定的会话 \(i + 1)《\(item.label)》，可用 read_chat 读取。" : nil
                     }
@@ -551,27 +582,40 @@ final class Workspace {
                     } else if refs.isEmpty {
                         refs.append("跨会话记忆已开启，search_chats 可查历史。")
                     }
-                    let prompt = try (refs + [Prompt.conversation(messages, papers: papers, previous: history)]).joined(separator: "\n\n")
+                    if !policy.guidance.isEmpty { refs.append(policy.guidance) }
+                    var excerpts = [String]()
+                    let body = try Prompt.conversation(messages, papers: papers, previous: history) { excerpts.append($0) }
+                    let prompt = (refs + [body]).joined(separator: "\n\n")
                     let images = try (messages.last?.quotes ?? []).filter { $0.imageBox != nil }
                         .map { try store.image(for: $0) }
-                    return (prompt, images, tools)
+                    return (prompt, images, tools, history.omitted.count, excerpts)
                 }.value
                 try Task.checkCancellation()
                 if !tools.papers.isEmpty {
                     pending.receive(.status("已准备 \(tools.papers.count) 篇论文 · 可按页查找"))
                 }
+                for line in excerpts { pending.receive(.status(line)) }
                 pending.activity.promptCharacters = prompt.count + Prompt.chat.count
+                pending.activity.omittedTurns = omitted
+                if omitted > 0 { pending.receive(.status("压缩了 \(omitted) 轮历史 · 可回查原文")) }
                 let response = try await connection.answer(system: Prompt.chat, prompt: prompt, images: images, tools: tools) { event in
                     await MainActor.run { pending.receive(event) }
                 }
                 try Task.checkCancellation()
                 if let i = library.chats.firstIndex(where: { $0.id == id }) {
-                    library.chats[i].messages.append(Message(text: response, model: connection.label, papers: messages.last.map(pending.citationSources) ?? [],
-                                                             activity: pending.finish()))
+                    let sources: [Reference] = messages.last.map { question in
+                        if PageCitation.parse(response).contains(where: { $0.paper != nil }) { return question.answerSources }
+                        return pending.citationSources(for: question)
+                    } ?? []
+                    library.chats[i].messages.append(Message(text: response, model: label, papers: sources, activity: pending.finish()))
                     if chat.id != id { library.chats[i].unread = true }
                     save()
                 }
             } catch {
+                if let i = library.chats.firstIndex(where: { $0.id == id }), let last = library.chats[i].messages.indices.last {
+                    library.chats[i].messages[last].activity = pending.finish(interrupted: true)
+                    save()
+                }
                 if !Task.isCancelled { replyErrors[id] = error.localizedDescription }
             }
         }

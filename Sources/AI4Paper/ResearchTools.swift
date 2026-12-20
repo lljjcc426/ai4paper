@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 typealias JSONObject = [String: Any]
 
@@ -7,8 +8,9 @@ struct PaperText: Codable {
     let pages: [String]
     var translations: [[String]] = []
     var headings: Set<String> = []
+    var preprint: String?
 
-    static func load(_ references: [Reference], files: Papers) throws -> [Self] {
+    static func load(_ references: [Reference], files: Papers, identify: Bool = false) throws -> [Self] {
         try references.map { ref in
             let url = files.reflowURL(ref.id)
             let layout = FileManager.default.fileExists(atPath: url.path)
@@ -47,12 +49,17 @@ struct PaperText: Codable {
                 translations.append(keys)
                 return lines.joined(separator: "\n")
             }
-            return PaperText(ref: ref, pages: pages, translations: translations, headings: headings)
+            var paper = PaperText(ref: ref, pages: pages, translations: translations, headings: headings)
+            if identify, let cover = PDFDocument(url: files.url(ref.id))?.page(at: 0)?.string,
+               let stamp = cover.firstMatch(of: #/(?im)^\s*arXiv:\s*(\d{4}\.\d{4,5})(?:v\d+)?\s*\[/#) {
+                paper.preprint = String(stamp.1)
+            }
+            return paper
         }
     }
 
     // Preserve the section boundary across page breaks for a heading lookup.
-    private func section(_ query: String) -> String? {
+    private func section(_ query: String, paper: Int) -> String? {
         let title = Evidence.normalize(query).replacing(#/^(?:appendix\s+)?(?:[a-z]|\d+(?:\.\d+)*)[.:\s]+\s*/#, with: "")
         guard title.count >= 4 else { return nil }
         let matches = headings.filter { heading in
@@ -68,7 +75,7 @@ struct PaperText: Codable {
                 if section.isEmpty && line != heading { continue }
                 if !section.isEmpty && headings.contains(String(line)) { return section }
                 if !printedPage {
-                    section += "附件 1 [第 \(page+1) 页]\n"
+                    section += "附件 \(paper) [第 \(page+1) 页]\n"
                     printedPage = true
                 }
                 section += line.prefix(remaining) + "\n"
@@ -80,11 +87,21 @@ struct PaperText: Codable {
     }
 
     /// Search the original and any local translation, return source evidence only.
-    static func search(_ papers: [Self], query: String) -> String {
-        if papers.count == 1, let section = papers[0].section(query) { return section }
+    static func search(_ papers: [Self], query: String, paper: Int? = nil) -> String {
+        let scope = papers.enumerated().filter { paper == nil || $0.offset + 1 == paper }
+        if scope.isEmpty { return "请核对本轮附件编号。" }
+        if scope.count == 1, let (i, item) = scope.first, let section = item.section(query, paper: i+1) { return section }
+        let keys = Prompt.equationKeys(query)
+        if !keys.isEmpty {
+            let found = scope.compactMap { i, item -> String? in
+                let text = Prompt.equations(item.pages, keys: keys, focus: [], budget: 1000)
+                return text.isEmpty ? nil : "附件 \(i+1) " + text
+            }
+            if !found.isEmpty { return found.joined(separator: "\n") }
+        }
         var entries = [Evidence.Passage]()
         var locations = [(page: String, prefix: String)]()
-        for (i, paper) in papers.enumerated() {
+        for (i, paper) in scope {
             for (p, page) in paper.pages.enumerated() {
                 let keys = paper.translations.indices.contains(p) ? paper.translations[p] : []
                 var heading = ""
@@ -126,19 +143,32 @@ struct ModelUsage: Codable {
     let input: Int
     let cached: Int
     let output: Int
+    var lastTokens: Int?
+    var capacity: Int?
 }
 
 struct AnswerActivity: Codable {
     var usage: ModelUsage?
     var promptCharacters: Int?
+    var omittedTurns: Int?
+    var firstTextMS: Int?
+    var modelID: String?
+    var requestedWindow: Int?
+    var effort: String?
+    var searchUsage: ModelUsage?
+    var plan: [ReadingTask]?
+    var summary: String?
+    var interrupted: Bool?
     var steps: [String] = []
     var seconds = 0
 }
 
 enum AnswerEvent {
+    case plan([ReadingTask])
     case status(String), summary(String), text(String), usage(ModelUsage)
     case tool(String, sources: [Reference])
     case attachment(String)
+    case searchUsage(ModelUsage)
 }
 typealias AnswerUpdate = (AnswerEvent) async -> Void
 
@@ -198,21 +228,33 @@ struct ResearchTools: Codable {
     var online = false
     var endpoint: String?
     var literatureProxyPort: Int?
+    var required = false
+    var searchOnly = false
+    var planning = false
+    static let external: Set<String> = ["web_search", "web_read", "search_literature", "read_arxiv"]
 
     var definitions: [ResearchTool] {
+        if searchOnly { return [] }
         var result = [ResearchTool]()
+        if planning {
+            let fields: JSONObject = ["title": ["type": "string"],
+                                      "state": ["type": "string", "enum": ["pending","running","completed","blocked"]]]
+            let step: JSONObject = ["type": "object", "properties": fields, "required": ["title","state"], "additionalProperties": false]
+            result.append(ResearchTool("update_plan", "For complex multi-step work only, replace the visible task checklist. Provide short task titles in the user's language and actual progress, no reasoning.",
+                                       ["tasks": ["type": "array", "items": step]], required: ["tasks"]))
+        }
         let number = ["type": "integer", "minimum": 1] as JSONObject
         let query = ["type": "string"]
         let strings: JSONObject = ["type": "array", "items": query]
         if !papers.isEmpty {
-            result.append(ResearchTool("search_paper", "Search PDF attachments by keyword, symbol, or section title. An exact heading retrieves its section across pages. Returns original evidence and page numbers.",
-                                       ["query": query], required: ["query"]))
+            result.append(ResearchTool("search_paper", "Search attached PDFs by keyword, equation (e.g. Eq. 3) or section heading. Set paper to its 1-based number to restrict results.",
+                                       ["query": query, "paper": number], required: ["query"]))
             result.append(ResearchTool("read_paper_page", "Read the text and available formulas on a PDF page. Attachment and page numbers start at 1. Use offset to continue a long page.",
                                        ["paper": number, "page": number, "offset": ["type": "integer", "minimum": 0]], required: ["paper", "page"]))
         }
         if !history.isEmpty {
-            result.append(ResearchTool("search_history", "Recover earlier turns omitted from this conversation by keyword or turn number.",
-                                       ["query": query], required: ["query"]))
+            result.append(ResearchTool("search_history", "Recover original user and assistant messages in this chat by turn (1-based) or query. Use offset to continue.",
+                                       ["turn": number, "query": query, "offset": ["type": "integer", "minimum": 0]], required: []))
         }
         if !records.isEmpty {
             result.append(ResearchTool("search_chats", "Find past chats, including archives. Search by topic, project or keywords. Returns ranked IDs, titles and short evidence.",
@@ -221,6 +263,11 @@ struct ResearchTools: Codable {
                                        ["chat": number, "query": query, "offset": ["type": "integer", "minimum": 0]], required: ["chat"]))
         }
         if online {
+            let available = papers.enumerated().compactMap { i, paper in paper.preprint == nil ? nil : "P\(i+1)" }
+            if !available.isEmpty {
+                result.append(ResearchTool("read_arxiv", "Fetch live original arXiv metadata, first submission date, version history and URL directly by attachment number. Available for " + available.joined(separator: ", "),
+                                           ["paper": number], required: ["paper"]))
+            }
             result.append(ResearchTool("search_literature", "Search Crossref for publication metadata and DOI. Put the original title or keywords in query and optional author names in author.",
                                        ["query": query, "author": query], required: ["query"]))
             if endpoint != nil {
@@ -234,6 +281,13 @@ struct ResearchTools: Codable {
     }
 
     func activity(_ name: String, _ args: JSONObject) -> AnswerEvent {
+        if name == "update_plan", let items = args["tasks"] as? [JSONObject] {
+            return .plan(items.compactMap { item in
+                guard let title = item["title"] as? String, let raw = item["state"] as? String,
+                      let state = ReadingTask.State(rawValue: raw) else { return nil }
+                return ReadingTask(title, state)
+            })
+        }
         let label = action(name, args)
         if name == "read_chat", let i = args["chat"] as? Int, (1...records.count).contains(i) {
             return .tool(label, sources: records[i-1].sources)
@@ -246,13 +300,18 @@ struct ResearchTools: Codable {
     func action(_ name: String, _ args: JSONObject) -> String {
         let query = args["query"] as? String ?? (args["queries"] as? [String])?.joined(separator: "、") ?? ""
         switch name {
-        case "search_history": return "回查当前对话 · " + query
+        case "search_history": return "回查当前对话 · " + ((args["turn"] as? Int).map { "第 \($0) 轮" } ?? query)
         case "search_chats": return "查找会话 · " + query
         case "read_chat":
             let number = args["chat"] as? Int ?? 1
             return number > 0 && number <= records.count ? "读取会话 · " + records[number-1].title : "读取会话"
-        case "search_paper": return "查找附件 · " + query
+        case "search_paper": return "查找附件" + ((args["paper"] as? Int).map { " P\($0)" } ?? "") + " · " + query
         case "read_paper_page": return "读取附件 \(args["paper"] as? Int ?? 1) · 第 \(args["page"] as? Int ?? 1) 页"
+        case "read_arxiv":
+            if let i = args["paper"] as? Int, papers.indices.contains(i-1), let id = papers[i-1].preprint {
+                return "阅读网页 · https://arxiv.org/abs/" + id
+            }
+            return "阅读网页 · arXiv"
         case "search_literature": return "检索文献 · " + query
         case "web_read": return "阅读网页 · " + ((args["sources"] as? [String])?.first ?? "")
         case "web_search": return query.isEmpty ? "搜索网页" : "搜索网页 · " + query
@@ -263,13 +322,20 @@ struct ResearchTools: Codable {
     func call(_ name: String, arguments args: JSONObject) async throws -> String {
         guard definitions.contains(where: { $0.name == name }) else { throw ReadingError("本次对话未启用此工具。") }
         switch name {
+        case "update_plan": return "清单已更新。"
         case "search_history":
             let query = args["query"] as? String ?? ""
+            if let number = args["turn"] as? Int {
+                guard let turn = history.first(where: { $0.hasPrefix("[第 \(number) 轮]") }) else { return "本会话中没有该轮。" }
+                let offset = max(0, args["offset"] as? Int ?? 0)
+                let rest = turn.dropFirst(offset)
+                return String(rest.prefix(2400)) + (rest.count > 2400 ? "\n续读 offset=\(offset + 2400)" : "")
+            }
             let matches = Evidence.rank(history.map { .init(text: $0) }, query: query, width: 1000)
             return matches.prefix(3).map { hit in
                 let label = history[hit.index].prefix(while: { $0 != "]" })
                 return "[本会话 \(label.dropFirst())] " + hit.excerpt
-            }.joined(separator: "\n").ifEmpty("在省略的历史中未命中。")
+            }.joined(separator: "\n").ifEmpty("在本会话中未命中。")
         case "search_chats":
             let query = (args["query"] as? String ?? "").trimmed
             let entries = records.map { Evidence.Passage(text: $0.text, title: $0.label) }
@@ -306,10 +372,26 @@ struct ResearchTools: Codable {
             let page = papers[i-1].pages[p-1].dropFirst(offset)
             return "《\(papers[i-1].ref.title)》[第 \(p) 页]\n" + page.prefix(8000) +
                 (page.count > 8000 ? "\n续读 offset=\(offset + 8000)" : "")
+        case "read_arxiv":
+            guard let i = args["paper"] as? Int, i > 0, i <= papers.count, let id = papers[i-1].preprint else {
+                throw ReadingError("此附件没有可识别的 arXiv 首页编号。")
+            }
+            let url = URL(string: "https://arxiv.org/abs/" + id)!
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let html = String(decoding: data, as: UTF8.self)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let title = html.firstMatch(of: #/name="citation_title" content="([^"]+)"/#),
+                  let date = html.firstMatch(of: #/name="citation_date" content="([^"]+)"/#) else {
+                throw ReadingError("未从 arXiv 原页取得题录。")
+            }
+            let versions = html.matches(of: #/\[(v\d+)\](?:<\/a>)?<\/strong>\s*\w+,\s+(\d{1,2} \w+ \d{4})/#)
+                .map { "\($0.1) \($0.2)" }.joined(separator: ", ")
+            return "P\(i) · \(title.1) · arXiv:\(id) · 首次提交 \(date.1) · \(url.absoluteString)\n" + versions
         case "search_paper", "search_literature":
             guard let query = (args["query"] as? String)?.trimmed, !query.isEmpty else { throw ReadingError("请输入关键词。") }
             if name == "search_literature" { return try await literature(query, author: args["author"] as? String) }
-            return PaperText.search(papers, query: query)
+            return PaperText.search(papers, query: query, paper: args["paper"] as? Int)
         default:
             guard let endpoint, let url = URL(string: endpoint) else { throw ReadingError("请检查网页检索地址。") }
             return try await Self.gateway(url, tool: name, args: args)
@@ -332,7 +414,7 @@ struct ResearchTools: Codable {
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url.url!, timeoutInterval: 12)
-        request.setValue("AI4Paper/0.7 (https://github.com/lljjcc426/ai4paper)", forHTTPHeaderField: "User-Agent")
+        request.setValue("AI4Paper/0.8 (https://github.com/lljjcc426/ai4paper)", forHTTPHeaderField: "User-Agent")
         let data: Data
         let response: URLResponse
         do {
@@ -381,7 +463,7 @@ struct ResearchTools: Codable {
         ])
         let (data, _) = try await URLSession.shared.data(for: request)
         let object = try JSONSerialization.jsonObject(with: data) as? JSONObject
-        guard let result = object?["result"] as? JSONObject, let content = result["content"] as? [JSONObject] else {
+        guard let result = object?["result"] as? JSONObject, result["isError"] as? Bool != true, let content = result["content"] as? [JSONObject] else {
             throw ReadingError("网页检索服务未返回结果。请检查 agent-web-search 的 /mcp 地址。")
         }
         return String(content.compactMap { $0["text"] as? String }.joined(separator: "\n").prefix(12000))
@@ -394,12 +476,14 @@ struct ToolRun {
     let tools: ResearchTools
     private var delivered = [Data: Int]()
     private var remaining = 32_000
+    private(set) var retrievedExternal = false
     private var literatureFailure: String?
 
     init(_ tools: ResearchTools) { self.tools = tools }
 
     mutating func call(_ name: String, arguments: JSONObject) async throws -> String {
         try Task.checkCancellation()
+        if name == "update_plan" { return try await tools.call(name, arguments: arguments) }
         let key = try JSONSerialization.data(withJSONObject: [name, arguments], options: .sortedKeys)
         if let index = delivered[key] {
             return "与本轮工具结果 #\(index) 相同，沿用已有证据。"
@@ -418,6 +502,7 @@ struct ToolRun {
         } else {
             result = try await tools.call(name, arguments: arguments)
         }
+        if ResearchTools.external.contains(name), !result.trimmed.isEmpty, result != "未找到相关文献。" { retrievedExternal = true }
         let index = delivered.count + 1
         delivered[key] = index
         let truncated = result.count > remaining

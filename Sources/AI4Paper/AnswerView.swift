@@ -20,7 +20,7 @@ struct AnswerBody: View {
     @LocalState private var failed = false
 
     var body: some View {
-        if !failed && (text.contains(#"\("#) || text.contains(#"\["#) || text.contains("$") || text.contains("```")) {
+        if !failed && (text.contains(#"\("#) || text.contains(#"\["#) || text.contains("$") || text.contains("```") || text.contains(#/(?m)^\s*\|?\s*:?-{2,}:?\s*\|\s*:?-{2,}/#)) {
             AnswerView(text: text, height: $height, failed: $failed)
                 .frame(maxWidth: .infinity).frame(height: height)
         } else {

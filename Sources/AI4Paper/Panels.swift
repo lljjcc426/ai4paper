@@ -125,7 +125,7 @@ struct ModelPanel: View {
                         field("Crossref 本机 HTTP 代理端口 · 可选") {
                             TextField("留空跟随系统，仅用于文献检索", text: $proxyPort)
                         }
-                        Text("每个会话单独开启联网。ChatGPT 可直接搜网页，也可填入 agent-web-search 地址。文献检索使用 Crossref。检索服务会收到查询词。")
+                        Text("模型按需联网，最低档优先快速回答。明确要求联网会检索，要求离线会关闭。搜索服务会收到查询词。")
                             .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                     } else if connection.provider == .chatGPT {
                         Text("使用 ChatGPT 订阅").font(.system(size: 17, weight: .semibold))
@@ -144,7 +144,11 @@ struct ModelPanel: View {
                         } else {
                             Link("安装 Codex CLI 后重新打开设置", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
                         }
-                        field("模型 ID（可选）") { TextField("使用 Codex 默认模型", text: $connection.model) }
+                        if w.models.isEmpty {
+                            field("模型 ID（可选）") { TextField("使用桌面端默认模型", text: $connection.model) }
+                        } else {
+                            DesktopPicker(connection: $connection, models: w.models)
+                        }
                     } else {
                         Text(connection.provider == .anthropic ? "Anthropic Messages" : "OpenAI 兼容接口")
                             .font(.system(size: 17, weight: .semibold))
@@ -239,7 +243,7 @@ struct ModelPanel: View {
         failed = false
         action = Task {
             defer { action = nil }
-            do { w.loginState = try await Codex.login(launch: launch); status = "" }
+            do { w.loginState = try await Codex.login(launch: launch); await w.refreshModels(); status = "" }
             catch { failed = true; status = error.localizedDescription }
         }
     }

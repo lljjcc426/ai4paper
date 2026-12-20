@@ -48,7 +48,10 @@ struct AI4PaperApp: App {
                 .onOpenURL { url in workspace.importPDFs([url], attach: true) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in workspace.save() }
                 .onDisappear { workspace.save() }
-                .task { workspace.loginState = try? await Codex.login() }
+                .task {
+                    workspace.loginState = try? await Codex.login()
+                    if workspace.loginState == true { await workspace.refreshModels() }
+                }
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1320, height: 820)

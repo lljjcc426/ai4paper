@@ -28,6 +28,8 @@ struct Connection: Codable, Equatable {
     var provider: Provider
     var base: String
     var model: String
+    var effort: String?
+    var window: Int?
     var account: String { provider.rawValue + "@" + base.trimmed }
     var label: String { model.trimmed.isEmpty ? provider.rawValue : model.trimmed }
 
@@ -44,7 +46,10 @@ struct Connection: Codable, Equatable {
                 tools: ResearchTools = ResearchTools(), update: @escaping AnswerUpdate = { _ in }) async throws -> String {
         try validate()
         if provider == .chatGPT {
-            return try await Codex.reply(instruction: system, prompt: prompt, model: model.trimmed, images: images, tools: tools, update: update)
+            if system == Prompt.chat {
+                return try await DesktopSession.answer(self, prompt: prompt, images: images, tools: tools, update: update)
+            }
+            return try await Codex.reply(instruction: system, prompt: prompt, model: model.trimmed, images: images, tools: tools, update: update, effort: effort ?? "low", window: window)
         }
         let token = try testKey ?? KeyStore.read(account)
         if token.isEmpty && provider != .custom { throw ReadingError("请先在「模型设置」填写 \(provider.rawValue) 的 API Key。") }
@@ -89,6 +94,8 @@ struct Connection: Codable, Equatable {
         }
         await update(.status("连接 " + label))
         var run = ToolRun(tools)
+        var requestedSearch = false
+        if provider == .openAI, let effort { payload["reasoning_effort"] = effort }
         for round in 0...8 {
             try Task.checkCancellation()
             if round == 8 { payload["tools"] = nil }
@@ -96,7 +103,17 @@ struct Connection: Codable, Equatable {
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
             var reply = try await fetch(request, claude: claude, update: update)
             let text = try reply.finish()
-            if reply.calls.isEmpty { return text }
+            if reply.calls.isEmpty {
+                if !tools.required || run.retrievedExternal { return text }
+                guard !requestedSearch && tools.definitions.contains(where: { ResearchTools.external.contains($0.name) }) else {
+                    throw ReadingError("本轮没有取得联网证据。请检查文献检索或网页服务配置。")
+                }
+                requestedSearch = true
+                messages.append(reply.assistantTurn)
+                messages.append(["role": "user", "content": "请实际调用联网检索工具，取得来源后再回答。"])
+                await update(.text(""))
+                continue
+            }
             guard payload["tools"] != nil else { throw ReadingError("模型请求了不可用的工具。") }
             messages.append(reply.assistantTurn)
             var results = [JSONObject]()
@@ -299,9 +316,8 @@ enum Codex {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let nvm = home + "/.nvm/versions/node"
         let nodeVersions = (try? FileManager.default.contentsOfDirectory(atPath: nvm)) ?? []
-        let folders = ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin", home + "/.npm-global/bin"]
+        let folders = ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin", "/Applications/Codex.app/Contents/Resources", "/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin", home + "/.npm-global/bin"]
             + nodeVersions.sorted { $0.localizedStandardCompare($1) == .orderedDescending }.map { nvm + "/" + $0 + "/bin" }
-            + ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin", "/Applications/Codex.app/Contents/Resources"]
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").components(separatedBy: ":")
         return folders.map { $0 + "/codex" }.first(where: FileManager.default.isExecutableFile)
     }
@@ -310,9 +326,17 @@ enum Codex {
     private static func run(_ arguments: [String], input: String = "",
                             progress: ((JSONObject) async -> Void)? = nil) async throws -> (Int32, String) {
         guard let path else { throw ReadingError("找不到 Codex CLI。请安装 Codex 或在模型设置中选择 API。") }
-        let process = Process()
+        let process = process(path: path, arguments: arguments)
         let inputPipe = Pipe()
         let outputPipe = Pipe()
+        process.standardInput = inputPipe
+        process.standardOutput = outputPipe
+        process.standardError = outputPipe
+        return try await collect(process, input: input, inputPipe: inputPipe, outputPipe: outputPipe, progress: progress)
+    }
+
+    static func process(path: String, arguments: [String]) -> Process {
+        let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         var env = ProcessInfo.processInfo.environment
@@ -320,9 +344,11 @@ enum Codex {
         for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"] { env.removeValue(forKey: key) }
         process.environment = env
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
-        process.standardInput = inputPipe
-        process.standardOutput = outputPipe
-        process.standardError = outputPipe
+        return process
+    }
+
+    private static func collect(_ process: Process, input: String, inputPipe: Pipe, outputPipe: Pipe,
+                                progress: ((JSONObject) async -> Void)?) async throws -> (Int32, String) {
         // A short-lived CLI may exit before the pipe reader finishes. Record its
         // exit before launching, without running a nested run loop on a Swift worker.
         let (statuses, completion) = AsyncStream<Int32>.makeStream()
@@ -345,7 +371,7 @@ enum Codex {
                     if line.first == "{", let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSONObject {
                         await progress(event)
                         if event["type"] as? String == "item.completed",
-                           let item = event["item"] as? JSONObject, item["type"] as? String != "agent_message" { continue }
+                           let item = event["item"] as? JSONObject, !["agent_message", "web_search", "mcp_tool_call"].contains(item["type"] as? String) { continue }
                     }
                     result.append(contentsOf: line.utf8)
                     result.append(10)
@@ -403,16 +429,17 @@ enum Codex {
     }
 
     static func reply(instruction: String, prompt: String, model: String, images: [Data],
-                      tools: ResearchTools, update: @escaping AnswerUpdate) async throws -> String {
+                      tools: ResearchTools, update: @escaping AnswerUpdate, effort: String = "low", window: Int? = nil) async throws -> String {
         await update(.status("连接 ChatGPT"))
         guard try await login() else { throw ReadingError("请在模型设置中使用 ChatGPT 登录 Codex。") }
         var args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
                     "--sandbox", "read-only", "-c", tools.online && tools.endpoint == nil ? "web_search=\"live\"" : "web_search=\"disabled\"",
-                    "-c", "model_reasoning_effort=\"low\"", "-c", "model_reasoning_summary=\"auto\""]
+                    "-c", "model_reasoning_effort=\"\(effort)\"", "-c", "model_reasoning_summary=\"auto\""]
         for feature in ["shell_tool", "multi_agent", "apps", "plugins", "hooks", "memories", "image_generation"] {
             args += ["--disable", feature]
         }
         if !model.isEmpty { args += ["--model", model] }
+        if let window { args += ["-c", "model_context_window=\(window)"] }
         var clips: [URL] = []
         defer { for clip in clips { try? FileManager.default.removeItem(at: clip) } }
         var input = instruction + "\n\n" + prompt
@@ -420,7 +447,7 @@ enum Codex {
         encoder.outputFormatting = .withoutEscapingSlashes
         // An ephemeral reading session needs only the app's own reading guidance.
         // Keep login, sandbox and tool permissions identical to other requests.
-        if instruction == Prompt.chat {
+        if instruction == Prompt.chat || tools.searchOnly {
             let role = FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-\(UUID()).md")
             try instruction.write(to: role, atomically: true, encoding: .utf8)
             clips.append(role)
@@ -446,6 +473,7 @@ enum Codex {
             if let activity = progress(event, tools: tools) { await update(activity) }
         }
         var answer = ""
+        var searched = false
         var reason = ""
         for line in output.split(separator: "\n") {
             guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
@@ -454,6 +482,11 @@ enum Codex {
             }
             switch event["type"] as? String {
             case "item.completed":
+                if let item = event["item"] as? JSONObject {
+                    let type = item["type"] as? String
+                    if type == "web_search" || (type == "mcp_tool_call" && item["status"] as? String != "failed" &&
+                        ResearchTools.external.contains(item["tool"] as? String ?? "")) { searched = true }
+                }
                 if let item = event["item"] as? [String: Any], item["type"] as? String == "agent_message" {
                     answer = item["text"] as? String ?? ""
                 }
@@ -465,6 +498,7 @@ enum Codex {
         guard code == 0, !answer.trimmed.isEmpty else {
             throw ReadingError("Codex 未返回回答。" + (reason.isEmpty ? "请检查登录、网络和 CLI 版本。" : String(reason.prefix(320))))
         }
+        if tools.required && !searched { throw ReadingError("未取得实际联网检索结果，请重试。") }
         return answer.trimmed
     }
 }
