@@ -40,10 +40,12 @@ struct AnswerView: NSViewRepresentable {
     @Binding var failed: Bool
 
     final class Document: WKWebView {
-        override func scrollWheel(with event: NSEvent) {
-            if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
-                nextResponder?.scrollWheel(with: event)
-            } else { super.scrollWheel(with: event) }
+        // WKContentView captures wheel events before WKWebView.scrollWheel.
+        // Let the transcript handle vertical gestures from the first hit test.
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            if let event = NSApp.currentEvent, event.type == .scrollWheel,
+               abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) { return nil }
+            return super.hitTest(point)
         }
     }
 

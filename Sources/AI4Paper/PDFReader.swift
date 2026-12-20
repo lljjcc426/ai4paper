@@ -17,7 +17,22 @@ final class ReaderState {
     var style = ArticleStyle.parallel
     var layoutReady = false
     var jump = 0
-    var emphasis = false
+    var marks: [PaperHighlight] = []
+    var target: ReadingTarget?
+    @ObservationIgnored var overTools = false
+    @ObservationIgnored var toolsPinned = false
+    @ObservationIgnored var hoverTask: Task<Void, Never>?
+
+    func leavePassage() {
+        hoverTask?.cancel()
+        hoverTask = Task {
+            try? await Task.sleep(for: .milliseconds(180))
+            if !Task.isCancelled && !overTools && !toolsPinned && target?.manual == false {
+                target = nil
+                _ = try? await article?.evaluateJavaScript("clearHover()")
+            }
+        }
+    }
     var leading = 1.4
     var columnWidth = 684.0
     var screenshotTranslation = false
@@ -96,6 +111,76 @@ final class PaperPDFView: PDFView, NSDraggingSource {
     private var previousWidth: CGFloat = 0
     var addCurrentQuote: (() -> Void)?
     weak var workspace: Workspace?
+    private var hoverPage: PDFPage?
+    private var passages: [(text: String, boxes: [CGRect])] = []
+    private var pictures: [Paragraph] = []
+    private var annotations: [PDFAnnotation] = []
+
+    func renderHighlights(_ marks: [PaperHighlight]) {
+        for annotation in annotations { annotation.page?.removeAnnotation(annotation) }
+        annotations.removeAll()
+        for mark in marks where mark.paragraph == nil {
+            guard let page = document?.page(at: mark.page - 1),
+                  let selection = page.selection(for: NSRange(location: mark.start, length: mark.end - mark.start)) else { continue }
+            for line in selection.selectionsByLine() {
+                let highlight = PDFAnnotation(bounds: line.bounds(for: page), forType: .highlight, withProperties: nil)
+                highlight.color = PaperHighlight.swatch(mark.color)
+                highlight.shouldPrint = false
+                page.addAnnotation(highlight)
+                annotations.append(highlight)
+            }
+        }
+    }
+
+    func topRect(_ box: CGRect, on page: PDFPage) -> CGRect {
+        let r = convert(box, from: page)
+        return CGRect(x: r.minX, y: isFlipped ? r.minY : bounds.height - r.maxY, width: r.width, height: r.height)
+    }
+
+    func hover(at location: CGPoint) {
+        guard let workspace, let paper = workspace.opened, let document else { return }
+        let reader = workspace.reader
+        guard !reader.clipping, !reader.toolsPinned, currentSelection?.string?.isEmpty != false,
+              NSEvent.pressedMouseButtons == 0 else { return }
+        let point = CGPoint(x: location.x, y: isFlipped ? location.y : bounds.height - location.y)
+        guard let page = page(for: point, nearest: false) else { reader.leavePassage(); return }
+        let index = document.index(for: page)
+        let local = convert(point, to: page)
+        if page !== hoverPage {
+            hoverPage = page
+            let lines = PDFText.lines(page)
+            let blocks = reader.layoutReady && reader.pages.indices.contains(index) ? reader.pages[index] :
+                Reflow.layout(lines: lines, bounds: page.bounds(for: .cropBox), title: paper.title, number: index + 1)
+            pictures = blocks.filter(\.isVisual)
+            passages = []
+            let prose = lines.filter { line in
+                !pictures.contains { $0.box?.contains(CGPoint(x: line.box.midX, y: line.box.midY)) == true }
+            }
+            _ = PDFText.paragraphs(prose) { [self] text, group in passages.append((text, group.map(\.box))) }
+        }
+        var quote = Quote(paperID: paper.id, title: paper.title, page: index + 1, endPage: index + 1, text: "")
+        let boxes: [CGRect]
+        if let picture = pictures.first(where: { $0.box?.contains(local) == true }), let box = picture.box {
+            quote.text = picture.visual?.latex ?? picture.original
+            quote.equation = picture.visual?.latex
+            quote.equationNumber = picture.equationNumber
+            quote.imageBox = box
+            boxes = [topRect(box, on: page)]
+        } else if let passage = passages.first(where: { $0.boxes.contains { $0.insetBy(dx: -2, dy: -2).contains(local) } }) {
+            quote.text = passage.text
+            boxes = passage.boxes.map { topRect($0, on: page) }
+        } else { reader.leavePassage(); return }
+        let rect = boxes.reduce(CGRect.null) { $0.union($1) }
+        reader.hoverTask?.cancel()
+        if reader.target?.anchor == rect { return }
+        let target = ReadingTarget(quote: quote, anchor: rect, outlines: boxes)
+        reader.hoverTask = Task {
+            try? await Task.sleep(for: .milliseconds(170))
+            if !Task.isCancelled && !reader.overTools && !reader.toolsPinned && reader.target?.manual != true {
+                reader.target = target
+            }
+        }
+    }
 
     override func layout() {
         super.layout()
@@ -126,6 +211,8 @@ final class PaperPDFView: PDFView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 
     override func mouseDown(with event: NSEvent) {
+        workspace?.reader.hoverTask?.cancel()
+        workspace?.reader.target = nil
         let point = convert(event.locationInWindow, from: nil)
         if event.clickCount == 1, !event.modifierFlags.contains(.shift),
            let selection = currentSelection, let value = selection.string, !value.isEmpty,
@@ -173,6 +260,8 @@ struct PDFSurface: NSViewRepresentable {
             if let workspace, let quote = workspace.selection { workspace.addQuote(quote) }
         }
         reader.view = view
+        view.renderHighlights(reader.marks)
+        context.coordinator.rendered = reader.marks
         let coordinator = context.coordinator
         DispatchQueue.main.async { [weak view] in
             guard let view, reader.view === view else { return }
@@ -187,6 +276,10 @@ struct PDFSurface: NSViewRepresentable {
 
     func updateNSView(_ view: PaperPDFView, context: Context) {
         context.coordinator.owner = self
+        if context.coordinator.rendered != reader.marks {
+            view.renderHighlights(reader.marks)
+            context.coordinator.rendered = reader.marks
+        }
     }
 
     static func dismantleNSView(_ view: PaperPDFView, coordinator: Coordinator) {
@@ -196,10 +289,19 @@ struct PDFSurface: NSViewRepresentable {
 
     @MainActor final class Coordinator: NSObject {
         var owner: PDFSurface
+        var rendered: [PaperHighlight] = []
         init(owner: PDFSurface) { self.owner = owner }
         func observe(_ view: PaperPDFView) {
+            if let clip = view.documentView?.enclosingScrollView?.contentView {
+                clip.postsBoundsChangedNotifications = true
+                NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
+            }
             NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: view)
             NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: .PDFViewSelectionChanged, object: view)
+        }
+        @objc func scrolled() {
+            owner.reader.hoverTask?.cancel()
+            if !owner.reader.toolsPinned { owner.reader.target = nil }
         }
         @objc func pageChanged(_ note: Notification) {
             guard let view = note.object as? PaperPDFView, view === owner.reader.view,
@@ -215,9 +317,22 @@ struct PDFSurface: NSViewRepresentable {
             guard owner.reader === w.reader, let view = note.object as? PaperPDFView, view === owner.reader.view else { return }
             guard let document = view.document,
                   let selection = view.currentSelection, let text = selection.string?.trimmed, !text.isEmpty,
-                  let first = selection.pages.first, let last = selection.pages.last else { w.selection = nil; return }
-            w.selection = Quote(paperID: owner.paper.id, title: owner.paper.title, page: document.index(for: first) + 1,
-                                endPage: document.index(for: last) + 1, text: text)
+                  let first = selection.pages.first, let last = selection.pages.last else {
+                w.selection = nil
+                if !w.reader.toolsPinned { w.reader.target = nil }
+                return
+            }
+            let quote = Quote(paperID: owner.paper.id, title: owner.paper.title, page: document.index(for: first) + 1,
+                              endPage: document.index(for: last) + 1, text: text)
+            w.selection = quote
+            let spans = selection.pages.flatMap { page in
+                (0..<selection.numberOfTextRanges(on: page)).map { index in
+                    let range = selection.range(at: index, on: page)
+                    return PaperHighlight(page: document.index(for: page) + 1, start: range.location, end: NSMaxRange(range))
+                }
+            }
+            w.reader.target = ReadingTarget(quote: quote, anchor: view.topRect(selection.bounds(for: last), on: last),
+                                             manual: true, ranges: spans)
         }
     }
 }

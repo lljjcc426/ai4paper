@@ -15,25 +15,25 @@ struct ChatView: View {
                     Text((w.chat.archived == true ? "已归档 · " : "") + w.chat.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).help(w.chat.title)
                 }
                 Spacer(minLength: 0)
-                HStack(spacing: 3) {
-                    if w.opened == nil, let paper = w.project ?? w.attachments.first {
-                        IconButton("rectangle.righthalf.inset.filled", "显示原文") { w.show(paper) }
-                    }
-                    if w.chat.hasContent {
-                        Menu { ConversationActions(item: w.chat) } label: {
-                            Image(systemName: "ellipsis").frame(width: 24, height: 25)
-                        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("对话操作")
-                    }
-                    IconButton("square.and.pencil", w.project == nil ? "新对话  ⌘N" : "在这篇论文下新建对话  ⇧⌘N") { w.newChat(in: w.project) }
-                }.padding(3).glassPlate(interactive: true)
+                if !w.chat.untouched || w.opened == nil && (w.project ?? w.attachments.first) != nil {
+                    HStack(spacing: 3) {
+                        if w.opened == nil, let paper = w.project ?? w.attachments.first {
+                            IconButton("rectangle.righthalf.inset.filled", "显示原文") { w.show(paper) }
+                        }
+                        if !w.chat.untouched {
+                            Menu { ConversationActions(item: w.chat) } label: {
+                                Image(systemName: "ellipsis").frame(width: 24, height: 25)
+                            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("对话操作")
+                        }
+                    }.padding(3).glassPlate(interactive: true)
+                }
             }
             Group {
                 if w.chat.messages.isEmpty { ChatWelcome() }
                 else { Transcript().id(w.chat.id) }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer().id(w.chat.id).frame(maxWidth: 760).padding(.horizontal, 15).padding(.bottom, 16)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Composer().id(w.chat.id).frame(maxWidth: 760).padding(.horizontal, 15).padding(.bottom, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -107,7 +107,7 @@ struct ChatWelcome: View {
 
 struct Transcript: View {
     @Environment(Workspace.self) private var w
-    @LocalState private var position = ScrollPosition(edge: .bottom)
+    @LocalState private var position = ScrollPosition()
     @LocalState private var follow = true
 
     var body: some View {
@@ -158,7 +158,7 @@ struct Transcript: View {
                     Button { w.send(retry: true) } label: { ActionLabel(text: "重新发送", icon: "arrow.clockwise") }
                         .buttonStyle(.plain).disabled(w.attaching)
                 }
-                Color.clear.frame(height: 1).id("end")
+                Color.clear.frame(height: 1)
             }.frame(maxWidth: 746, alignment: .leading).padding(.horizontal, 21).padding(.top, 10)
                 .frame(maxWidth: .infinity)
         }
@@ -172,17 +172,16 @@ struct Transcript: View {
             if phase == .interacting || phase == .tracking { follow = false }
             if phase == .idle {
                 let geometry = context.geometry
-                follow = geometry.visibleRect.maxY >= geometry.contentSize.height - 30
+                follow = geometry.visibleRect.maxY >= geometry.contentSize.height - 3
             }
         }
         // Formula and table web views report their height after streaming.
         // Follow layout changes, not every text delta, and respect manual scroll.
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
-            if new.contentSize.height != old.contentSize.height {
+            if new.contentSize.height != old.contentSize.height || new.containerSize != old.containerSize {
                 if follow { position.scrollTo(edge: .bottom) }
             } else if new.visibleRect.minY != old.visibleRect.minY {
-                // Keyboard and accessibility scrolling can bypass gesture phases.
-                follow = new.visibleRect.maxY >= new.contentSize.height - 30
+                follow = new.visibleRect.maxY >= new.contentSize.height - 3
             }
         }
         .overlay(alignment: .bottom) {
@@ -351,6 +350,9 @@ struct Composer: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if let pending = w.reply, let tasks = pending.activity.plan {
+                PlanPanel(tasks: tasks).id(ObjectIdentifier(pending))
+            }
             if let related = w.chat.related, !related.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {

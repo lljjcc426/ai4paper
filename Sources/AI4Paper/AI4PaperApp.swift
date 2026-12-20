@@ -36,14 +36,6 @@ struct AI4PaperApp: App {
             RootView()
                 .environment(workspace)
                 .containerBackground(.thinMaterial, for: .window)
-                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                .toolbar {
-                    ToolbarItem(placement: .navigation) {
-                        Button { workspace.sidebar.toggle() } label: {
-                            Label(workspace.sidebar ? "收起侧栏" : "显示侧栏", systemImage: "sidebar.left")
-                        }.help(workspace.sidebar ? "收起侧栏" : "显示侧栏")
-                    }
-                }
                 .frame(minWidth: 1000, minHeight: 620)
                 .onOpenURL { url in workspace.importPDFs([url], attach: true) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in workspace.save() }
@@ -53,7 +45,7 @@ struct AI4PaperApp: App {
                     if workspace.loginState == true { await workspace.refreshModels() }
                 }
         }
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1320, height: 820)
         .commands { PaperCommands(primary: workspace) }
 
@@ -62,7 +54,7 @@ struct AI4PaperApp: App {
                 ConversationWindow(primary: workspace, selection: $chatID)
             }
         }
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1120, height: 770)
         .commandsRemoved()
     }
@@ -79,19 +71,11 @@ private struct ConversationWindow: View {
             RootView()
                 .environment(detail)
                 .containerBackground(.thinMaterial, for: .window)
-                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                .toolbar {
-                    ToolbarItem(placement: .navigation) {
-                        Button { detail.sidebar.toggle() } label: {
-                            Label(detail.sidebar ? "收起侧栏" : "显示侧栏", systemImage: "sidebar.left")
-                        }
-                    }
-                }
                 .frame(minWidth: 1000, minHeight: 620)
                 .navigationTitle(detail.chat.title)
                 .onChange(of: detail.windowChat) { selection = detail.windowChat }
                 .onChange(of: detail.library.chats.map(\.id), initial: true) {
-                    if let id = detail.windowChat, !detail.library.chats.contains(where: { $0.id == id }) { dismiss() }
+                    if let id = detail.windowChat, id != detail.library.browsing?.id, !detail.library.chats.contains(where: { $0.id == id }) { dismiss() }
                 }
                 .onDisappear {
                     detail.save()
@@ -316,6 +300,16 @@ struct RootView: View {
                 RoundedRectangle(cornerRadius: 18).strokeBorder(Color.inkBlue, style: StrokeStyle(lineWidth: 2, dash: [6]))
                     .padding(6).allowsHitTesting(false)
             }
+        }
+        .overlay(alignment: .topLeading) {
+            Button { w.sidebar.toggle() } label: {
+                Image(systemName: "sidebar.left").font(.system(size: 15, weight: .medium))
+                    .frame(width: 34, height: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(HoverButton(radius: 12))
+            .accessibilityLabel(w.sidebar ? "收起侧栏" : "显示侧栏")
+            .help(w.sidebar ? "收起侧栏" : "显示侧栏")
+            .padding(.leading, w.sidebar ? 176 : 84).padding(.top, 10)
         }
         .focusedSceneValue(workspace)
         .tint(.inkBlue)

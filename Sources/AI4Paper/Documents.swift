@@ -235,13 +235,15 @@ enum PDFText {
         return String(result.joined(separator: " ").prefix(240))
     }
 
-    static func paragraphs(_ lines: [Line], compounds: Set<String> = [], caption: Bool = false) -> [String] {
+    static func paragraphs(_ lines: [Line], compounds: Set<String> = [], caption: Bool = false,
+                           onParagraph: ((String, ArraySlice<Line>) -> Void)? = nil) -> [String] {
+        var first = 0
         var result = [String]()
         var previous: Line?
         var left: CGFloat = 0
         var right: CGFloat = 0
         var buffer = ""
-        for line in lines {
+        for (index, line) in lines.enumerated() {
             let box = line.box
             if let last = previous {
                 let h = max(1, max(box.height, last.box.height))
@@ -256,6 +258,8 @@ enum PDFText {
                 let gap = dy > 1.63 * h
                 let split = columnChange || (!sameBaseline && (gap || shortEnd || afterHeading || indent || fontChange))
                 if (caption ? gap || columnChange : split) || buffer.count > 2400 {
+                    onParagraph?(buffer, lines[first..<index])
+                    first = index
                     result.append(buffer)
                     buffer = ""
                 }
@@ -279,7 +283,10 @@ enum PDFText {
             buffer += line.text
             previous = line
         }
-        if !buffer.isEmpty { result.append(buffer) }
+        if !buffer.isEmpty {
+            onParagraph?(buffer, lines[first...])
+            result.append(buffer)
+        }
         return result
     }
 }

@@ -87,12 +87,14 @@ import Foundation
     run.receive(tools.activity("update_plan", ["tasks": [["title": "读取原文", "state": "completed"],
                                                          ["title": "核验数值", "state": "running"]]]))
     let live = ReadingProgress(run.activity, current: run.status)
+    run.receive(.plan(live.tasks)) // Redelivery of the same snapshot.
+    #expect(run.activity.planChanges?.count == 1)
     #expect(live.completed == 1 && live.tasks.last?.state == .running)
     let saved = try JSONEncoder().encode(run.finish(interrupted: true))
     let restored = ReadingProgress(try JSONDecoder().decode(AnswerActivity.self, from: saved))
     #expect(restored.tasks.last == ReadingTask("核验数值", .unfinished))
     let old = AnswerActivity(steps: ["整理上下文","模型思考中","搜索网页 · source","工具未完成 · 超时","模型正在整理资料"])
     let trace = ReadingProgress(old)
-    #expect(trace.tasks.contains { $0.state == .blocked })
+    #expect(trace.tasks.isEmpty && trace.failed.contains(.web))
     #expect(trace.traces[.web]?.first == "搜索网页 · source")
 }

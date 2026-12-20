@@ -57,102 +57,119 @@ struct ReadingProgress {
     }
 
     var tasks = [ReadingTask]()
+    var failed = Set<Kind>()
     var traces = [Kind: [String]]()
     var completed: Int { tasks.filter { $0.state == .completed }.count }
 
     init(_ activity: AnswerActivity, current: String? = nil) {
-        let stopped = activity.interrupted == true
-        var order = [Kind]()
-        var failures = Set<Kind>()
+        var previous = Kind.model
         let events = activity.steps + [current].compactMap { $0 }
         for text in events {
             let failed = text.hasPrefix("工具未完成") || text == "工具调用失败"
-            let kind = failed ? order.last ?? .model : Kind(text)
-            if failed { failures.insert(kind) }
-            if order.last != kind { order.append(kind) }
+            let kind = failed ? previous : Kind(text)
+            if failed { self.failed.insert(kind) }
+            previous = kind
             if text == "搜索网页", traces[.web]?.last?.hasPrefix("搜索网页 · ") == true { continue }
             if traces[kind]?.contains(text) != true { traces[kind, default: []].append(text) }
         }
-        if let plan = activity.plan, !plan.isEmpty {
-            tasks = plan
-            if current == nil {
-                for i in tasks.indices where [.pending,.running].contains(tasks[i].state) { tasks[i].state = .unfinished }
-            }
-            return
+        tasks = activity.plan ?? []
+        if current == nil {
+            for i in tasks.indices where [.pending, .running].contains(tasks[i].state) { tasks[i].state = .unfinished }
         }
-        let active = order.last
-        let sequence = [.context] + order.filter { ![Kind.context, .model, .answer].contains($0) } + [.model, .answer]
-        var seen = Set<Kind>()
-        for kind in sequence where seen.insert(kind).inserted {
-            let state: ReadingTask.State
-            if failures.contains(kind) { state = .blocked }
-            else if stopped && (active == kind || traces[kind] == nil) { state = .unfinished }
-            else if current != nil && active == kind { state = .running }
-            else if current != nil && (traces[kind] == nil || kind == .model && active != .answer) { state = .pending }
-            else { state = .completed }
-            let title: String
-            switch kind {
-            case .paper:
-                let sources = traces[kind, default: []].filter { $0.hasPrefix("摘取 P") }
-                title = sources.isEmpty ? "查找论文原文" : "提取 \(sources.count) 篇论文的相关段落"
-            case .context: title = activity.omittedTurns ?? 0 > 0 ? "整理并压缩本轮上下文" : kind.rawValue
-            case .model: title = "分析问题与资料"
-            default: title = kind.rawValue
+    }
+}
+
+struct PlanChange: Codable {
+    let second: Int
+    let tasks: [ReadingTask]
+
+    var label: String {
+        let count = tasks.filter { $0.state == .completed }.count
+        let next = tasks.first { $0.state == .running } ?? tasks.first { $0.state != .completed }
+        return "\(count)/\(tasks.count)  " + (next.map { $0.state.label + " · " + $0.title } ?? "已完成")
+    }
+}
+
+struct PlanPanel: View {
+    let tasks: [ReadingTask]
+    @LocalState private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let count = tasks.filter { $0.state == .completed }.count
+        let running = tasks.filter { $0.state == .running }
+        let next = running.first ?? tasks.first { $0.state != .completed }
+        let summary = running.count > 1 ? "并行 · " + running.map(\.title).joined(separator: "、") :
+            next.map { $0.state == .running ? $0.title : $0.state.label + " · " + $0.title } ?? "已完成"
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(reduced ? nil : .easeInOut(duration: 0.16)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checklist").foregroundStyle(.secondary)
+                    Text("任务清单").fontWeight(.semibold).fixedSize()
+                    if !expanded {
+                        if !running.isEmpty { ProgressView().controlSize(.mini) }
+                        Text(summary).lineLimit(1).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 2)
+                    Text("\(count)/\(tasks.count)").monospacedDigit().foregroundStyle(.secondary)
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
+                        .rotationEffect(.degrees(expanded ? 180 : 0)).foregroundStyle(.secondary)
+                }.frame(minHeight: 24).contentShape(Rectangle())
+            }.buttonStyle(HoverButton(radius: 7))
+                .accessibilityLabel("任务清单，已完成 \(count) 项，共 \(tasks.count) 项" + (expanded ? "" : "，" + summary))
+                .accessibilityValue(expanded ? "已展开" : "已收起")
+            if expanded {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(tasks.indices, id: \.self) { i in
+                        let item = tasks[i]
+                        let tint: Color = switch item.state {
+                        case .running: .inkBlue
+                        case .blocked, .unfinished: .orange
+                        case .completed: .green
+                        default: .secondary
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Group {
+                                if item.state == .running { ProgressView().controlSize(.mini) }
+                                else { Image(systemName: item.state.icon).font(.system(size: 11, weight: .medium)) }
+                            }.foregroundStyle(tint).frame(width: 15)
+                            Text(item.title).lineLimit(2).help(item.title)
+                                .fontWeight(item.state == .running ? .semibold : .regular)
+                                .foregroundStyle(item.state == .completed ? Color.secondary : .primary)
+                            Spacer(minLength: 0)
+                            Text(item.state.label).font(.system(size: 11)).foregroundStyle(tint).fixedSize()
+                        }.frame(minHeight: 20).accessibilityElement(children: .combine)
+                    }
+                }.padding(.leading, 10)
+                    .overlay(alignment: .leading) { Color.secondary.opacity(0.2).frame(width: 1) }.padding(.leading, 6)
             }
-            tasks.append(ReadingTask(title, state))
-        }
+            Divider()
+        }.font(.system(size: 12)).padding(.horizontal, 4)
     }
 }
 
 struct TaskProgress: View {
     let activity: AnswerActivity
     var current: String?
-    @LocalState private var listOpen = true
-    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         let data = ReadingProgress(activity, current: current)
         VStack(alignment: .leading, spacing: 9) {
-            Button {
-                withAnimation(reduced ? nil : .easeInOut(duration: 0.18)) { listOpen.toggle() }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "checklist")
-                    Text("任务清单").fontWeight(.semibold)
-                    if !listOpen {
-                        let next = data.tasks.first { $0.state == .running } ?? data.tasks.first { $0.state != .completed }
-                        Text(next?.title ?? "已完成").lineLimit(1).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 2)
-                    Text("\(data.completed)/\(data.tasks.count)").monospacedDigit().foregroundStyle(.secondary)
-                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
-                        .rotationEffect(.degrees(listOpen ? 180 : 0)).foregroundStyle(.secondary)
-                }.frame(minHeight: 21).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .accessibilityLabel("任务清单，已完成 \(data.completed) 项，共 \(data.tasks.count) 项")
-                .accessibilityValue(listOpen ? "已展开" : "已收起")
-            if listOpen {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(data.tasks.indices, id: \.self) { i in
-                        let item = data.tasks[i]
-                        let tint: Color = switch item.state {
-                        case .running: .inkBlue
-                        case .blocked, .unfinished: .orange
-                        default: .secondary
+            if current == nil, activity.plan?.isEmpty == false {
+                PlanPanel(tasks: data.tasks)
+                if let changes = activity.planChanges, changes.count > 1 {
+                    DisclosureGroup("进度更新 · \(changes.count) 次") {
+                        ForEach(changes.indices, id: \.self) { index in
+                            let change = changes[index]
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("\(change.second) 秒").monospacedDigit().foregroundStyle(.secondary)
+                                Text(change.label).fixedSize(horizontal: false, vertical: true)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        HStack(alignment: .top, spacing: 7) {
-                            Group {
-                                if item.state == .running { ProgressView().controlSize(.mini) }
-                                else { Image(systemName: item.state.icon).font(.system(size: 11, weight: .medium)) }
-                            }.foregroundStyle(tint).frame(width: 15, height: 18)
-                            Text(item.title).fixedSize(horizontal: false, vertical: true).frame(minHeight: 18)
-                                .foregroundStyle(item.state == .pending ? Color.secondary : .primary)
-                            Spacer(minLength: 0)
-                            Text(item.state.label).font(.system(size: 11)).foregroundStyle(tint).frame(height: 18)
-                        }.accessibilityElement(children: .combine)
-                    }
+                    }.foregroundStyle(.secondary)
                 }
             }
-            Divider()
             ForEach(ReadingProgress.Kind.allCases, id: \.self) { kind in
                 if let lines = data.traces[kind], kind != .answer {
                     DisclosureGroup {
@@ -169,6 +186,9 @@ struct TaskProgress: View {
                         HStack(spacing: 6) {
                             Image(systemName: kind.icon).frame(width: 14)
                             Text(kind.rawValue)
+                            if data.failed.contains(kind) {
+                                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).help("有调用未完成")
+                            }
                             Text("\(lines.count) 条").monospacedDigit()
                             if let last = lines.last, last != kind.rawValue {
                                 let detail = last.components(separatedBy: " · ").last ?? last

@@ -77,20 +77,22 @@ struct ReaderView: View {
                     }
                 } else {
                     PDFSurface(paper: paper, workspace: w, reader: reader)
+                        .onContinuousHover { phase in
+                            if case .active(let point) = phase { reader.view?.hover(at: point) }
+                            else { reader.leavePassage() }
+                        }
                         .overlay {
                             if reader.clipping { ClipOverlay(paper: paper, reader: reader) }
                         }
                 }
-                if let quote = w.selection {
-                    quoteBar(quote).padding(.bottom, 17)
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.91, anchor: .bottom).combined(with: .opacity))
-                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: w.selection != nil)
+                .overlay { ReadingActions(reader: reader) }
+                .onChange(of: reader.clipping) { reader.target = nil }
         }
         .background(Color.sheet)
         .onChange(of: reader.bilingual, initial: true) {
             w.selection = nil
+            reader.target = nil
             if reader.bilingual {
                 reader.searchOpen = false
                 reader.matches = []
@@ -101,7 +103,8 @@ struct ReaderView: View {
         }
         .onChange(of: reader.layoutReady, initial: true) { offerTranslation() }
         .onChange(of: reader.requestTranslation) { offerTranslation() }
-        .onChange(of: reader.style) { w.saveSoon() }
+        .onChange(of: w.library.highlights?[paper.id]) { reader.marks = w.library.highlights?[paper.id] ?? [] }
+        .onChange(of: reader.style) { reader.target = nil; w.saveSoon() }
         .onChange(of: reader.page) {
             number = ""
             w.saveSoon()
@@ -273,8 +276,6 @@ struct ReaderView: View {
                 reader.clipping = true
             } label: { toolLabel("viewfinder", "截图翻译", compact: compact) }
                 .help("框选 PDF，并将图片和翻译要求添加到对话")
-            Button { reader.emphasis.toggle() } label: { toolLabel("lightbulb", "重点高亮", compact: compact) }
-                .foregroundStyle(reader.emphasis ? Color.inkBlue : Color.primary).help("按关键词高亮方法与结果句")
             Button { appearance.toggle() } label: { toolLabel("textformat", "文字", compact: compact) }
                 .help("文字设置").popover(isPresented: $appearance, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 16) {
@@ -328,26 +329,6 @@ struct ReaderView: View {
         }.fixedSize().padding(.horizontal, compact ? 6 : 5).frame(height: 28).accessibilityLabel(title).help(title)
     }
 
-    private func quoteBar(_ q: Quote) -> some View {
-        HStack(spacing: 7) {
-            HStack(spacing: 7) {
-                Image(systemName: "circle.grid.2x2.fill").font(.system(size: 11))
-                Text(q.location).font(.system(size: 12))
-                Text(q.imageBox == nil ? "· \(q.text.count) 字符" : (q.paragraph == nil ? "· 图片" : "· 选文与原图")).font(.system(size: 12))
-            }.foregroundStyle(.secondary).padding(.horizontal, 6)
-                .onDrag { w.dragProvider(for: q) }.help("拖到对话中")
-            Button { w.addQuote(q) } label: {
-                Label("引用到对话", systemImage: "quote.opening").font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white).padding(.horizontal, 11).frame(height: 29)
-                    .background(Color.inkBlue, in: Capsule())
-            }.buttonStyle(HoverButton(radius: 16)).help("引用到对话  ⌘J")
-            IconButton("xmark", "取消选择", size: 10) {
-                w.selection = nil
-                reader.view?.clearSelection()
-                reader.article?.evaluateJavaScript("getSelection().removeAllRanges()")
-            }
-        }.padding(.horizontal, 7).padding(.vertical, 6).glassPlate()
-    }
 }
 
 struct ClipOverlay: View {

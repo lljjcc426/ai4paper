@@ -76,6 +76,20 @@ function fit(){
     if(width>0 && natural>width)el.style.fontSize=Math.max(14,18*width/natural)+'px'
   }
 }
+// Chinese text often continues immediately after bold labels ending in punctuation.
+// Let Markdown match the closing pair without modifying code, math or copied text.
+md.inline.ruler2.before('balance_pairs','cjkStrong',({tokens,delimiters})=>{
+  for(let i=0;i<delimiters.length;i++){
+    const d=delimiters[i]
+    if(d.marker!==42||d.length!==2)continue
+    const before=tokens[d.token-1]?.content,after=tokens[d.token+2]?.content
+    if(before&&after&&/[：，。！？；）)】」”》]$/.test(before)&&/^[\p{L}\p{N}]/u.test(after)){
+      d.close=true
+      delimiters[i+1].close=true
+    }
+    i++
+  }
+})
 function render(source){
   answer.innerHTML=md.render(source)
   for(const el of answer.querySelectorAll('.tex')){

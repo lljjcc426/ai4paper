@@ -47,7 +47,7 @@ article{width:min(calc(100% - 76px),var(--width));margin:auto}
 .title .zh,.heading .zh,.subheading .zh{margin-top:.65em;line-height:1.6;font-weight:400}
 body.original .zh,body.chinese .paired .source{display:none}
 body.chinese .zh{margin-top:0;text-decoration:none}
-summary,button,.tools,summary::marker{font:600 14px -apple-system,sans-serif;cursor:pointer;-webkit-user-select:none}
+summary,button,summary::marker{font:600 14px -apple-system,sans-serif;cursor:pointer;-webkit-user-select:none}
 details{margin:0 0 28px;font:14px/1.65 -apple-system,sans-serif}
 summary{display:inline-flex;align-items:center;gap:8px;list-style:none}
 summary::-webkit-details-marker{display:none}
@@ -58,16 +58,12 @@ details[open] summary::before{transform:rotate(135deg)}
 .media img{width:100%;display:block;object-fit:contain;cursor:zoom-in;background:#fff}
 .media.figure{width:min(100%,475px)}
 .media.formula{width:95%}
-.tools{position:absolute;right:0;bottom:calc(100% + 7px);display:flex;opacity:0;transition:opacity .12s;border-radius:24px;border:1px solid var(--edge);
-    padding:2px;overflow:hidden;z-index:1;box-shadow:0 3px 13px #0001}
-.tools,#return{background:color-mix(in srgb,var(--page) 82%,transparent);backdrop-filter:blur(18px) saturate(150%)}
-@media(prefers-reduced-transparency:reduce){.tools,#return{background:var(--page);backdrop-filter:none}}
-.tools button,.switcher button{border:0;border-radius:18px;background:transparent}
+#return{background:color-mix(in srgb,var(--page) 82%,transparent);backdrop-filter:blur(18px) saturate(150%)}
+@media(prefers-reduced-transparency:reduce){#return{background:var(--page);backdrop-filter:none}}
+.switcher button{border:0;border-radius:18px;background:transparent}
 .author + .media{margin-top:28px}
-.media:hover .tools,.tools:focus-within,.author + .media .tools{opacity:1}
 button{padding:6px 8px;border:0;background:var(--page);color:var(--ink);font-size:12px;line-height:16px}
 button:hover{color:var(--link);background:color-mix(in srgb,var(--link) 7%,var(--page))}
-.tools button:hover{color:var(--link);background:color-mix(in srgb,var(--link) 10%,transparent)}
 .retranslate{opacity:0;position:absolute;right:-30px;top:1px;background:transparent;color:var(--link);padding:3px 4px;width:26px;line-height:17px;font-size:12px}
 .block:hover>.retranslate,.retranslate:focus{opacity:1}
 .glyph{display:block;font-weight:400;color:var(--note);padding:4px 0}
@@ -79,10 +75,8 @@ button:hover{color:var(--link);background:color-mix(in srgb,var(--link) 7%,var(-
     border:1px solid var(--edge);border-radius:20px;padding:7px 16px;color:var(--link);z-index:2}
 a:hover{text-decoration:underline}
 ::selection{background:#aba4ff75}
-mark{background:transparent;color:inherit}
-.emphasis mark{background:#ffcc704d}
-.emphasis mark.result{background:#ff83ae66}
-.emphasis mark.result::before{content:'主要结论';display:inline-block;color:var(--note);font:11px -apple-system,sans-serif;background:var(--page);padding:0 3px;transform:translateY(-100%);position:absolute;border:1px solid var(--edge)}
+::highlight(passage-hover){background:#5188ff26}
+.plate.hovered,.typeset.hovered{outline:2px solid #6494ff88;outline-offset:3px;border-radius:5px}
 .empty{margin:2em 0;font:14px -apple-system;color:var(--note)}
 dialog{padding:14px;max-width:95vw;border:none;background:var(--page);border-radius:9px;cursor:zoom-out}
 dialog::backdrop{background:#1119}
@@ -149,7 +143,7 @@ body.original .supplement,body.original .layer,.media.plain .layer,body.chinese 
 .formula .grab{cursor:grab;-webkit-user-drag:element;color:var(--link)}
 .formula .grab:active{cursor:grabbing}
 .media [hidden]{display:none!important}
-@media print{.media .switcher,.tools{display:none}.grid{max-height:none;overflow:visible}.grid table{font-size:9px}}
+@media print{.media .switcher{display:none}.grid{max-height:none;overflow:visible}.grid table{font-size:9px}}
 
 </style>
 </head>
@@ -250,12 +244,7 @@ function textBlock(el,text,role){
     text=text.slice(lead[0].length)
     if(role==='caption' && !/^\s/u.test(text))el.append(' ')
   }
-  // Highlight a matching sentence, leaving the paper and translation strings untouched.
-  const key=role==='body' && text.match(/(?:^|(?<=[.!?。！？])\s*)([^.!?。！？]*(?:our results|we (?:propose|demonstrate|find|show)|outperform|we achieve|我们(?:提出|发现|证明)|结果表明|优于|显著提高)[^!?。！？]*?(?:[。！？]|\.(?=\s|$)|$))/i)
-  if(!key){addText(el,text);return}
-  addText(el,text.slice(0,key.index))
-  const mark=make('mark',/outperform|results|achieve|优于|结果表明|显著提高/i.test(key[0])?'result':'')
-  addText(mark,key[0]);el.append(mark);addText(el,text.slice(key.index+key[0].length))
+  addText(el,text)
 }
 // Keep the full citation in Chinese-only mode. In parallel mode the
 // unchanged author list and journal are already visible above the title.
@@ -502,19 +491,18 @@ function showLabels(el,labels,plate){
   el.append(translated)
 }
 function paintVisual(view,item){
-  const {el,plate,tools}=view
+  const {el,plate}=view
   const v=item.visual
   if(view.value===JSON.stringify(v)&&view.painted)return
   view.value=JSON.stringify(v)
   view.painted=true
-  el.replaceChildren(plate,tools)
+  el.replaceChildren(plate)
   plate.querySelector('.layer')?.remove()
   plate.hidden=false
   el.classList.remove('plain','with-grid')
   if(item.role==='formula')showFormula(el,item,plate)
   else if(v?.rows?.length)showTable(el,v.rows)
   else if(v?.labels)showLabels(el,v.labels,plate)
-  view.action.textContent=(v?'重新':'')+(item.role==='formula'?'排版公式':item.role==='table'?'翻译表格':'翻译图内文字')
 }
 
 function build(data){
@@ -558,12 +546,7 @@ function build(data){
         if(item.equationNumber)img.id='equation-'+part+'-'+item.equationNumber
         img.alt=item.original;img.style.aspectRatio=item.box[1][0]+'/'+item.box[1][1]
         img.onclick=()=>{if(img.src){popup.querySelector('img').src=img.src;popup.showModal()}}
-        const tools=make('div','tools')
-        tools.append(button('AI 解释','explain',()=>send('explain',pos(el))),button('问问 AI','quote',()=>send('quote',pos(el))))
-        const action=button('','translate',()=>send('translate',pos(el)))
-        action.title='将这一区域的原图和文字发送给当前模型'
-        tools.prepend(action)
-        visuals.push({el,plate,action,p,i,tools})
+        visuals.push({el,plate,p,i})
         images.observe(el)
       }else if(role==='author'){
         const names=make('div','names')
@@ -600,7 +583,6 @@ function update(data,settings){
   if(data&&!blocks.length)build(data)
   for(const view of visuals){
     if(data)paintVisual(view,data[view.p][view.i])
-    view.action.disabled=settings.disabled
   }
   if(data) for(const block of blocks){
     const {el,p,i,role,action}=block,t=data[p][i].translation
@@ -613,7 +595,8 @@ function update(data,settings){
     action.title=t?'重新翻译本段':'翻译本段'
     action.setAttribute('aria-label',action.title)
   }
-  document.body.className=settings.mode+(settings.emphasis?' emphasis':'')
+  document.body.className=settings.mode
+  applyMarks(settings.marks||[])
   for(const {action} of blocks)action.disabled=settings.disabled
   const vars=document.documentElement.style
   vars.setProperty('--size',settings.size+'px')
@@ -779,7 +762,7 @@ function passageSelection(){
     if(text)return {...pos(block),text}
   }
   const copy=range.cloneContents()
-  copy.querySelectorAll('button,.switcher,[hidden],.tools,.eqno,summary,annotation,details:not([open])').forEach(b=>b.remove())
+  copy.querySelectorAll('button,.switcher,[hidden],.eqno,summary,annotation,details:not([open])').forEach(b=>b.remove())
   if(document.body.classList.contains('parallel'))copy.querySelectorAll('.repeated').forEach(n=>n.remove())
   if(document.body.classList.contains('original'))copy.querySelectorAll('.zh,.layer,.supplement').forEach(n=>n.remove())
   if(document.body.classList.contains('chinese'))copy.querySelectorAll('.paired .source,.tags .en').forEach(n=>n.remove())
@@ -793,11 +776,111 @@ function passageSelection(){
   if(text)return {...pos(block),end:+(end.closest('section')?.dataset.page??block.dataset.page),text,
     translated:!!start.closest('.zh,.cn,.grid,.layer')}
 }
+// Store text ranges, not HTML wrappers. Wrapping text nodes would break
+// links, KaTeX hit testing and the current selection during a drag.
+const markStyle=make('style')
+document.head.append(markStyle)
+let colors=[]
+function applyMarks(marks){
+  if(!CSS.highlights)return
+  for(const name of colors)CSS.highlights.delete(name)
+  colors=[]
+  const buckets=new Map()
+  for(const m of marks){
+    const block=document.getElementById('p'+m.page+'-'+m.index)
+    const node=block?.querySelector(m.translated?'.zh':'.source,.names,.expression')
+    if(!node)continue
+    const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT)
+    let n,at=0,range=document.createRange()
+    while(n=walker.nextNode()){
+      const last=at+n.length
+      if(m.start>=at && m.start<last)range.setStart(n,m.start-at)
+      if(m.end<=last){
+        range.setEnd(n,m.end-at)
+        if(!buckets.has(m.color))buckets.set(m.color,new Highlight())
+        buckets.get(m.color).add(range)
+        break
+      }
+      at=last
+    }
+  }
+  const rules=[]
+  for(const [color,spans] of buckets){
+    const name='mark-'+color
+    colors.push(name)
+    CSS.highlights.set(name,spans)
+    rules.push('::highlight('+name+'){background:#'+color.toString(16).padStart(6,'0')+';color:#14161a}')
+  }
+  markStyle.textContent=rules.join('\n')
+}
+function selectionSpans(range){
+  const spans=[]
+  const root=range.commonAncestorContainer
+  const scope=(root.nodeType===1?root:root.parentElement).closest('.block,.media,section,article')||article
+  for(const el of scope.querySelectorAll('.source,.zh,.names,.expression')){
+    if(!range.intersectsNode(el)||!el.getClientRects().length)continue
+    const block=el.closest('.block,.media'), position=pos(block)
+    function offset(node,i,otherwise){
+      if(!el.contains(node))return otherwise
+      const prefix=document.createRange()
+      prefix.selectNodeContents(el);prefix.setEnd(node,i)
+      return prefix.toString().length
+    }
+    const a=offset(range.startContainer,range.startOffset,0)
+    const b=offset(range.endContainer,range.endOffset,el.textContent.length)
+    if(b>a)spans.push([position.page,position.index,+el.classList.contains('zh'),a,b])
+  }
+  return spans
+}
+function rectangle(el){
+  const r=el.getBoundingClientRect()
+  return [r.x,r.y,r.width,r.height]
+}
+let hovered,hoverTimer
+function clearHover(){
+  clearTimeout(hoverTimer)
+  CSS.highlights?.delete('passage-hover')
+  hovered?.classList.remove('hovered')
+  hovered=null
+}
+function away(){
+  clearTimeout(hoverTimer)
+  if(hovered)send('leave')
+}
+article.addEventListener('mousemove',e=>{
+  if(e.buttons||!getSelection().isCollapsed||popup.open)return
+  const node=e.target.closest('.source,.zh,.names,.plate,.typeset')
+  if(!node||e.target.closest('button,.switcher'))return away()
+  if(node===hovered){clearTimeout(hoverTimer);return}
+  clearTimeout(hoverTimer)
+  hoverTimer=setTimeout(()=>{
+    if(!getSelection().isCollapsed)return
+    clearHover()
+    hovered=node
+    const block=node.closest('.block,.media')
+    if(block.matches('.media'))node.classList.add('hovered')
+    else if(CSS.highlights){
+      const range=document.createRange()
+      range.selectNodeContents(node)
+      CSS.highlights.set('passage-hover',new Highlight(range))
+    }
+    send('hover',{...pos(block),translated:node.classList.contains('zh'),rect:rectangle(node)})
+  },180)
+})
+article.addEventListener('mouseleave',away)
+document.addEventListener('mousedown',()=>{clearHover();send('hide')},true)
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){getSelection().removeAllRanges();clearHover();send('hide')}
+})
+window.addEventListener('scroll',()=>{clearHover();send('hide')},{passive:true})
 document.addEventListener('selectionchange',()=>{
   const passage=passageSelection()
   if(mathHit && !mathHit.matches(':active') && passage?.text!==mathHit.passage.text)clearMathHit()
-  if(passage)send('selection',passage)
-  else send('clear')
+  clearHover()
+  if(passage){
+    const range=getSelection().getRangeAt(0)
+    send('selection',{...passage,rect:rectangle(range),spans:selectionSpans(range)})
+  }else send('clear')
 })
 document.addEventListener('dragstart',event=>{
   const grab=event.target.closest?.('.grab')

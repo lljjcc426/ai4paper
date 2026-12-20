@@ -157,6 +157,7 @@ struct AnswerActivity: Codable {
     var effort: String?
     var searchUsage: ModelUsage?
     var plan: [ReadingTask]?
+    var planChanges: [PlanChange]?
     var summary: String?
     var interrupted: Bool?
     var steps: [String] = []
@@ -240,8 +241,8 @@ struct ResearchTools: Codable {
             let fields: JSONObject = ["title": ["type": "string"],
                                       "state": ["type": "string", "enum": ["pending","running","completed","blocked"]]]
             let step: JSONObject = ["type": "object", "properties": fields, "required": ["title","state"], "additionalProperties": false]
-            result.append(ResearchTool("update_plan", "For complex multi-step work only, replace the visible task checklist. Provide short task titles in the user's language and actual progress, no reasoning.",
-                                       ["tasks": ["type": "array", "items": step]], required: ["tasks"]))
+            result.append(ResearchTool("update_plan", "Manage the user's live progress panel for substantial multi-step research. Publish a short, task-specific plan before gathering evidence. Update the full list at milestones, marking completed, running and blocked steps accurately. Close finished work before the final answer. Omit for simple requests. Use the user's language, no private reasoning.",
+                                       ["tasks": ["type": "array", "items": step, "minItems": 1, "maxItems": 7]], required: ["tasks"]))
         }
         let number = ["type": "integer", "minimum": 1] as JSONObject
         let query = ["type": "string"]
@@ -322,7 +323,7 @@ struct ResearchTools: Codable {
     func call(_ name: String, arguments args: JSONObject) async throws -> String {
         guard definitions.contains(where: { $0.name == name }) else { throw ReadingError("本次对话未启用此工具。") }
         switch name {
-        case "update_plan": return "清单已更新。"
+        case "update_plan": return "已同步到用户的进度面板。下一阶段开始或工作结束时同步实际状态。"
         case "search_history":
             let query = args["query"] as? String ?? ""
             if let number = args["turn"] as? Int {

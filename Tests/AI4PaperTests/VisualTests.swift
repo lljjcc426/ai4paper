@@ -134,7 +134,7 @@ import SwiftUI
 
 @MainActor @Test func chatRendersMixedMarkdownAndMathInANarrowColumn() async throws {
     let source = #"""
-    **权重** \(\alpha\) 与 $x_i$，保留 `$literal$`。
+    **权重：**公式 \(\alpha\) 与 $x_i$，保留 `$literal$`。**随机梯度下降（SGD）**用于训练。
     \[
     \mathcal{L}=\mathcal{L}_{\mathrm{MTP}}+\alpha\mathcal{L}_{\mathrm{NTP}}
     \]
@@ -152,7 +152,7 @@ import SwiftUI
     web.setFrameSize(NSSize(width: 301, height: 24))
     for _ in 0..<150 where measured == 0 { try await Task.sleep(for: .milliseconds(20)) }
     let stats = try await web.evaluateJavaScript("""
-        [document.querySelectorAll('math').length, document.querySelectorAll('strong').length,
+        [document.querySelectorAll('math').length, Array.from(document.querySelectorAll('strong'),node=>node.textContent).join(','),
          document.querySelector('.display').querySelectorAll('msub').length,
          document.querySelectorAll('msubsup').length,document.querySelectorAll('mfrac').length,
          document.querySelectorAll('mtr').length,
@@ -160,7 +160,7 @@ import SwiftUI
          document.documentElement.scrollWidth].join('|')
         """)
     #expect(measured > 100)
-    #expect(stats as? String == "4|1|2|1|1|2|0|$literal$|301")
+    #expect(stats as? String == "4|权重：,随机梯度下降（SGD）|2|1|1|2|0|$literal$|301")
 }
 
 @Test func authorFootnotesStayOutsideMathContinuations() {
@@ -196,4 +196,54 @@ import SwiftUI
     #expect(after as? String == "p0-18")
     let mode = try await web.evaluateJavaScript("update(null,{mode:'original',size:18,leading:1.5,width:680});rememberPosition()?.el.id")
     #expect(mode as? String == "p0-18")
+}
+
+@MainActor @Test func selectHighlightAndReopenBilingualPassage() async throws {
+    let store = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.root) }
+    let w = Workspace(files: store)
+    let r = w.reader
+    r.bilingual = true
+    r.pages = [[Paragraph(original: "Our results do not transfer.", translation: "结果不能直接迁移。", role: .body)]]
+    let article = ArticleView(paper: .example, workspace: w, reader: r)
+    let coord = article.makeCoordinator()
+    let web = article.makeReader(coordinator: coord)
+    web.setFrameSize(NSSize(width: 620, height: 520))
+    defer { ArticleView.dismantleNSView(web, coordinator: coord) }
+    for _ in 0..<150 where !coord.ready { try await Task.sleep(for: .milliseconds(20)) }
+    _ = try await web.evaluateJavaScript("""
+        const line=document.querySelector('.zh')
+        line.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}))
+        """)
+    for _ in 0..<100 where r.target == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(r.target?.quote.text == "结果不能直接迁移。")
+    #expect(r.target?.translation == "Our results do not transfer.")
+    #expect(w.chat.quotes.isEmpty && w.selection == nil)
+    _ = try await web.evaluateJavaScript("""
+        const fragment=document.createRange()
+        fragment.setStart(line.firstChild,2)
+        fragment.setEnd(line.firstChild,8)
+        getSelection().addRange(fragment)
+        """)
+    for _ in 0..<100 where r.target?.manual != true { try await Task.sleep(for: .milliseconds(10)) }
+    let selection = try #require(r.target)
+    #expect(selection.quote.text == "不能直接迁移")
+    let base = try #require(selection.ranges.first)
+    #expect(base.paragraph == 0 && base.translated && base.start == 2 && base.end == 8)
+    var part = base
+    part.start = 4
+    part.end = 6
+    let blue = PaperHighlight.paint([base], color: 0xC9DCFF, over: [])
+    let changed = PaperHighlight.paint([part], color: 0xFFF89C, over: blue)
+    #expect(changed.count == 3)
+    r.marks = PaperHighlight.paint([part], color: 0, over: changed)
+    w.library.highlights = [Paper.example.id: r.marks]
+    w.save()
+    #expect(Workspace(files: store).reader.marks == r.marks)
+    coord.owner = ArticleView(paper: .example, workspace: w, reader: r)
+    coord.display(in: web, includeText: false)
+    let text = try await web.evaluateJavaScript("""
+        Array.from(CSS.highlights.values()).flatMap(group=>Array.from(group,r=>r.toString())).join('|')
+        """)
+    #expect(text as? String == "不能|迁移")
 }

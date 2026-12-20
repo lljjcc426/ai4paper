@@ -189,3 +189,32 @@ import Foundation
     let prompt = try Prompt.conversation([Message(text: "第 2 页公式（12）的 b 是什么？")], papers: [paper])
     #expect(prompt.contains("(12) a=b+c") && prompt.contains("coefficient") && prompt.count < 1200)
 }
+
+@MainActor @Test func readingDoesNotCreateTasksOrReorderProjects() throws {
+    let files = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: files.root) }
+    var first = try files.ingest(Assets.url("Example.pdf"), folder: nil)
+    let second = try files.ingest(Assets.url("Example.pdf"), folder: nil)
+    first.added = second.added.addingTimeInterval(-60)
+    let blanks = [first, second].map { Conversation(attachments: [$0.id], reader: $0.id) }
+    try JSONEncoder().encode(Library(papers: [first, second], chats: blanks)).write(to: files.indexURL)
+    let w = Workspace(files: files)
+    #expect(w.opened?.id == first.id && w.library.chats.isEmpty)
+    w.show(second, attach: true, startNew: true)
+    w.show(first, attach: true, startNew: true)
+    #expect(w.library.projects.map(\.id) == [second.id, first.id])
+    #expect(w.library.chats.isEmpty)
+    w.library.moveProject(first.id, to: second.id, after: false)
+    w.newChat(in: second)
+    #expect(w.library.chats.isEmpty)
+    w.chat.draft = "要保留的草稿"
+    w.show(first, attach: true, startNew: true)
+    w.save()
+    let restored = Workspace(files: files)
+    #expect(restored.library.projects.map(\.id) == [first.id, second.id])
+    #expect(restored.library.chats.map(\.draft) == ["要保留的草稿"])
+    #expect(restored.opened?.id == first.id)
+    restored.show(second, attach: true, startNew: true)
+    #expect(restored.chat.draft == "要保留的草稿")
+    #expect(restored.library.chats.count == 1)
+}

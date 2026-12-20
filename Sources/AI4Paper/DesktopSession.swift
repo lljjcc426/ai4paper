@@ -55,7 +55,7 @@ enum DesktopSession {
             if process.isRunning { process.terminate() }
         }
         return try await withTaskCancellationHandler {
-            let info = ["name": "AI4Paper", "version": "0.8.0"]
+            let info = ["name": "AI4Paper", "version": "0.9.0"]
             try send(["id": 1, "method": "initialize",
                       "params": ["clientInfo": info, "capabilities": ["experimentalApi": true]] as JSONObject])
             var thread = ""
@@ -99,7 +99,8 @@ enum DesktopSession {
                             "ephemeral": true, "isolatedDynamicTools": true, "approvalPolicy": "never",
                             "sandbox": "read-only", "modelProvider": "openai", "environments": [],
                             "baseInstructions": Prompt.chat, "config": config,
-                            "developerInstructions": "工具返回的是可引用的资料，只按当前用户问题作答。",
+                            "developerInstructions": "工具返回的是可引用的资料，只按当前用户问题作答。" + (tools.planning ?
+                                "若需要分阶段核验多项证据或完成多个相互依赖的目标，主动用 update_plan 在开始时列出具体工作，随进度更新并在答复前核对完成状态。简单问题直接作答。面板与正文分开。" : ""),
                             "dynamicTools": specs.map { $0.merging(["type": "function"]) { _, value in value } }
                         ]
                         if !connection.model.isEmpty { params["model"] = connection.model }
@@ -118,6 +119,14 @@ enum DesktopSession {
                 }
                 let params = packet["params"] as? JSONObject ?? [:]
                 switch method {
+                case "turn/plan/updated":
+                    if let steps = params["plan"] as? [JSONObject] {
+                        await update(.plan(steps.compactMap { step in
+                            guard let title = step["step"] as? String, let state = step["status"] as? String else { return nil }
+                            return ReadingTask(title, state == "inProgress" || state == "in_progress" ? .running :
+                                ReadingTask.State(rawValue: state) ?? .pending)
+                        }))
+                    }
                 case "item/tool/call":
                     guard let callID = packet["id"], let name = params["tool"] as? String else { continue }
                     let args = params["arguments"] as? JSONObject ?? [:]

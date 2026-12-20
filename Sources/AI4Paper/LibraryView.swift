@@ -1,6 +1,13 @@
 import SwiftUI
 import PDFKit
 
+private struct ProjectDrag: Equatable {
+    let source: UUID
+    let target: UUID
+    let after: Bool
+    let distance: CGFloat
+}
+
 struct Sidebar: View {
     @Environment(Workspace.self) private var w
     @LocalState private var archived = false
@@ -9,15 +16,33 @@ struct Sidebar: View {
     @LocalState private var expanded: Set<UUID> = []
     @LocalState private var query = ""
     private var search: String { query.trimmed }
-    private var projects: [Paper] {
-        let ids = Set(w.library.chats.compactMap(\.projectID))
-        return w.library.papers.filter { !$0.archived || ids.contains($0.id) }
-            .sorted { ($0.opened ?? $0.added) > ($1.opened ?? $1.added) }
+    private var projects: [Paper] { w.library.projects }
+    @LocalState private var centers: [UUID: CGFloat] = [:]
+    @GestureState private var drag: ProjectDrag?
+
+    private func projectDrag(_ source: UUID) -> some Gesture {
+        func placement(_ value: DragGesture.Value) -> ProjectDrag? {
+            let y = value.location.y
+            guard let start = centers[source], abs(y - start) > 15,
+                  let row = centers.min(by: { abs($0.value - y) < abs($1.value - y) }),
+                  row.key != source, value.location.x > -12, value.location.x < 225 else { return nil }
+            let after = abs(y - row.value) < 8 ? start < row.value : y > row.value
+            return ProjectDrag(source: source, target: row.key, after: after, distance: value.translation.height)
+        }
+        return DragGesture(minimumDistance: 5, coordinateSpace: .named("projectList"))
+            .updating($drag) { value, state, _ in state = placement(value) }
+            .onEnded { value in
+                guard let row = placement(value) else { return }
+                withAnimation(reducedMotion ? nil : .snappy(duration: 0.2)) {
+                    w.library.moveProject(source, to: row.target, after: row.after)
+                }
+                w.save()
+            }
     }
 
     private var groups: [UUID?: [Conversation]] {
         let items = w.library.chats.filter {
-            $0.hasContent && (archived ? $0.archived == true : $0.archived != true || !search.isEmpty)
+            !$0.untouched && (archived ? $0.archived == true : $0.archived != true || !search.isEmpty)
         }.sorted {
             if ($0.pinned == true) != ($1.pinned == true) { return $0.pinned == true }
             return $0.updated > $1.updated
@@ -86,7 +111,7 @@ struct Sidebar: View {
                         let entries = search.isEmpty || paper.title.localizedCaseInsensitiveContains(search)
                             ? all : all.filter { $0.matches(search) }
                         if !entries.isEmpty || (!archived && (search.isEmpty || paper.title.localizedCaseInsensitiveContains(search))) {
-                            projectRow(paper, entries)
+                            projectRow(paper, entries).zIndex(drag?.source == paper.id ? 1 : 0)
                         }
                     }
                     let general = (groups[nil] ?? []).filter { $0.matches(search) }
@@ -99,6 +124,7 @@ struct Sidebar: View {
                         Text("添加论文后，在这里查看对话").font(.caption).foregroundStyle(.secondary).padding(8)
                     }
                 }.padding(.horizontal, 11).padding(.bottom, 10)
+                    .coordinateSpace(name: "projectList")
             }
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.97), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
@@ -163,9 +189,26 @@ struct Sidebar: View {
                     }.font(.system(size: 13, weight: selected ? .semibold : .medium))
                         .foregroundStyle(selected ? Color.inkBlue : .primary)
                         .frame(height: 29).padding(.horizontal, 3)
-                }.buttonStyle(HoverButton()).help(paper.title)
+                }.buttonStyle(HoverButton()).help(paper.title + " · 拖动排序")
+                    .highPriorityGesture(projectDrag(paper.id))
                 IconButton("plus", "新建论文对话 · " + paper.title, size: 11) { w.newChat(in: paper) }
-            }.contextMenu { PaperMenu(paper: paper) }
+            }
+            .overlay(alignment: drag?.after == true ? .bottom : .top) {
+                if drag?.target == paper.id { Capsule().fill(Color.inkBlue).frame(height: 2) }
+            }
+            .background {
+                if drag?.source == paper.id { RoundedRectangle(cornerRadius: 9).fill(.regularMaterial).shadow(radius: 3) }
+            }
+            .offset(y: drag?.source == paper.id ? drag?.distance ?? 0 : 0)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("projectList")).midY } action: { centers[paper.id] = $0 }
+            .onDisappear { centers[paper.id] = nil }
+            .contextMenu {
+                PaperMenu(paper: paper)
+                if w.library.projectOrder != nil {
+                    Divider()
+                    Button("恢复按添加时间排序") { w.library.projectOrder = nil; w.save() }
+                }
+            }
             if open && !threads.isEmpty {
                 VStack(spacing: 1) {
                     ForEach(threads) { item in thread(item) }
