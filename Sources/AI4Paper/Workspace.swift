@@ -26,10 +26,32 @@ final class PendingReply {
     let started = Date()
     var status = "整理上下文"
     var activity = AnswerActivity()
+    private var recalled: [Reference]?
+    private var usedAttachment = false
+
+    func citationSources(for question: Message) -> [Reference] {
+        guard let recalled else { return question.answerSources }
+        var sources = recalled
+        if usedAttachment || !question.quotes.isEmpty || question.text.contains(#/附件|本篇|本文|当前论文/#) {
+            for ref in question.answerSources where !sources.contains(where: { $0.id == ref.id }) {
+                sources.append(ref)
+            }
+        }
+        return sources
+    }
     var summary = ""
 
     func receive(_ event: AnswerEvent) {
         switch event {
+        case .usage(let usage): activity.usage = usage
+        case .tool(let label, let sources):
+            var found = recalled ?? []
+            for source in sources where !found.contains(where: { $0.id == source.id }) { found.append(source) }
+            recalled = found
+            receive(.status(label))
+        case .attachment(let label):
+            usedAttachment = true
+            receive(.status(label))
         case .status(let label):
             if label != status {
                 activity.steps.append(status)
@@ -485,9 +507,10 @@ final class Workspace {
             if question.isEmpty && !chat.quotes.isEmpty { question = "请用通俗的中文解释引用的内容。" }
             if question.isEmpty && !attachments.isEmpty { question = "请概括论文的核心问题、方法、主要结论和局限，并注明页码。" }
             guard !question.isEmpty else { return }
-            let related = Set((chat.related ?? []) + library.references(to: question, excluding: chat.id))
+            var related = chat.related ?? []
+            if related.isEmpty { related = library.references(to: question, excluding: chat.id) }
             let item = Message(text: question, quotes: chat.quotes, papers: attachments.map(reference),
-                               related: related.isEmpty ? nil : Array(related))
+                               related: related.isEmpty ? nil : related)
             chat.related = nil
             chat.messages.append(item)
             chat.draft = ""
@@ -498,10 +521,13 @@ final class Workspace {
         save()
         let id = chat.id
         let messages = chat.messages
-        let chats = library.chats
         let memory = library.memoryEnabled == true
+        let selected = messages.last?.related ?? []
+        let chats = library.chats
+        let projects = memory || !selected.isEmpty ? Dictionary(uniqueKeysWithValues: library.papers.map { ($0.id, $0.title) }) : [:]
         let online = chat.online == true
         let endpoint = online ? library.searchEndpoint : nil
+        let proxyPort = online ? library.literatureProxyPort : nil
         let connection = library.connection
         let store = files
         let pending = PendingReply(model: connection.label)
@@ -512,12 +538,20 @@ final class Workspace {
             do {
                 let (prompt, images, tools) = try await Task.detached {
                     let papers = try PaperText.load(messages.last?.papers ?? [], files: store)
-                    let records = ChatRecord.allowed(chats, current: id, selected: messages.last?.related ?? [], memory: memory)
-                    let tools = ResearchTools(papers: papers, records: records, online: online, endpoint: endpoint)
-                    let refs = records.enumerated().compactMap { i, item in
-                        item.explicit ? "用户指定的会话 \(i + 1)《\(item.title)》，可用 read_chat 读取。" : nil
+                    let query = messages.last?.text ?? ""
+                    let records = ChatRecord.allowed(chats, current: id, selected: selected, memory: memory, projects: projects)
+                    let history = Prompt.history(messages.dropLast(), query: query, attachments: Set(papers.map(\.ref.id)))
+                    let tools = ResearchTools(papers: papers, records: records, history: history.omitted, online: online, endpoint: endpoint,
+                                              literatureProxyPort: proxyPort)
+                    var refs = records.enumerated().compactMap { i, item in
+                        item.explicit ? "用户指定的会话 \(i + 1)《\(item.label)》，可用 read_chat 读取。" : nil
                     }
-                    let prompt = try (refs + [Prompt.conversation(messages, papers: papers)]).joined(separator: "\n\n")
+                    if records.isEmpty {
+                        refs.append("本轮可读范围仅限当前会话与本轮附件。没有其他历史记录接口，需要引用时可用 @ 选择会话。")
+                    } else if refs.isEmpty {
+                        refs.append("跨会话记忆已开启，search_chats 可查历史。")
+                    }
+                    let prompt = try (refs + [Prompt.conversation(messages, papers: papers, previous: history)]).joined(separator: "\n\n")
                     let images = try (messages.last?.quotes ?? []).filter { $0.imageBox != nil }
                         .map { try store.image(for: $0) }
                     return (prompt, images, tools)
@@ -526,12 +560,13 @@ final class Workspace {
                 if !tools.papers.isEmpty {
                     pending.receive(.status("已准备 \(tools.papers.count) 篇论文 · 可按页查找"))
                 }
+                pending.activity.promptCharacters = prompt.count + Prompt.chat.count
                 let response = try await connection.answer(system: Prompt.chat, prompt: prompt, images: images, tools: tools) { event in
                     await MainActor.run { pending.receive(event) }
                 }
                 try Task.checkCancellation()
                 if let i = library.chats.firstIndex(where: { $0.id == id }) {
-                    library.chats[i].messages.append(Message(text: response, model: connection.label, papers: messages.last?.answerSources ?? [],
+                    library.chats[i].messages.append(Message(text: response, model: connection.label, papers: messages.last.map(pending.citationSources) ?? [],
                                                              activity: pending.finish()))
                     if chat.id != id { library.chats[i].unread = true }
                     save()

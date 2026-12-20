@@ -88,6 +88,7 @@ import Foundation
     let tools = ResearchTools(papers: papers)
     let hits = try await tools.call("search_paper", arguments: ["query": "alpha"])
     #expect(hits.contains("[第 9 页]"))
+    #expect(try await tools.call("search_paper", arguments: ["query": "α"]).contains("[第 9 页]"))
     let read = try await tools.call("read_paper_page", arguments: ["paper": 1, "page": 9])
     #expect(read.contains(#"(3) x_i+\alpha"#))
     await #expect(throws: ReadingError.self) { try await tools.call("web_search", arguments: ["queries": ["private"]]) }
@@ -108,4 +109,83 @@ import Foundation
     #expect(try claude.finish().isEmpty)
     #expect(try claude.calls[0].input()["chat"] as? Int == 1)
     #expect((claude.assistantTurn["content"] as? [JSONObject])?.first?["id"] as? String == "a")
+}
+
+@Test func naturalRecallRequiresOneTargetAndARequestForOtherChats() {
+    let parent = Conversation(messages: [Message(text: "only in the message")], name: "Vision-X 的损失权重讨论", archived: true)
+    let branch = Conversation(messages: parent.messages, name: "分叉 · " + parent.title, branchedFrom: parent.id)
+    let other = Conversation(messages: [Message(text: "Vision-X 的损失权重讨论")], name: "关系矩阵消融", archived: true)
+    var library = Library(chats: [parent, branch, other])
+    let current = UUID()
+    let query = "还记得之前归档的那次聊 Vision-X 损失权重的对话吗？帮我查当时的代号。"
+    #expect(library.references(to: query, excluding: current) == [parent.id])
+    #expect(library.references(to: "帮我查找上次那条关系矩阵消融的归档会话", excluding: current) == [other.id])
+    #expect(library.references(to: "上次讨论 Vision-X 损失权重的分叉会话", excluding: current) == [branch.id])
+    for plain in ["Vision-X 的损失权重讨论", "我之前在本会话里讨论过 Vision-X 的损失权重吗？",
+                  "不要读取归档会话「关系矩阵消融」", "别读取 @关系矩阵消融", "之前归档的那次聊文本损失权重的对话",
+                  "在归档会话里帮我找代号", "请看 @关系矩阵消融实验"] {
+        #expect(library.references(to: plain, excluding: current).isEmpty)
+    }
+    var duplicate = parent
+    duplicate.id = UUID()
+    library.chats.append(duplicate)
+    #expect(library.references(to: query, excluding: current).isEmpty)
+    #expect(library.references(to: "@Vision-X 的损失权重讨论", excluding: current).isEmpty)
+}
+
+@Test func searchableHistoryRestoresOmittedEvidenceWithoutOpeningOtherChats() async throws {
+    let turns = (1...10).flatMap { i in
+        [Message(text: "question \(i)"), Message(text: "answer \(i) " + String(repeating: "普通句子。", count: 185) +
+            (i == 4 ? "local-marker 517" : ""), model: "Test")]
+    }
+    let history = Prompt.history(turns[...], query: "继续")
+    #expect(history.visible.contains("question 1\n") && history.visible.contains("question 10"))
+    #expect(!history.visible.contains("local-marker") && history.visible.count < 6400)
+    let tools = ResearchTools(history: history.omitted)
+    #expect(tools.definitions.map(\.name) == ["search_history"])
+    let result = try await tools.call("search_history", arguments: ["query": "local-marker"])
+    #expect(result.contains("517") && result.contains("第 4 轮"))
+}
+
+@Test func paperSearchKeepsCrossPageSectionsTableHeadersAndBilingualMatches() async throws {
+    let ref = Reference(id: UUID(), title: "Test", page: 2, excerpt: true)
+    let pages = ["A METHODS\nPreliminary results.", "B INFERENCE DETAILS\nTwo stages.", "A final step.\nC RESULTS\nUnrelated."]
+    let paper = PaperText(ref: ref, pages: pages, translations: [[], ["推理细节", "两个阶段"], ["最后一步"]], headings: ["B INFERENCE DETAILS", "C RESULTS"])
+    var run = ToolRun(ResearchTools(papers: [paper]))
+    let result = try await run.call("search_paper", arguments: ["query": "Inference Details"])
+    #expect(result.contains("[第 2 页]") && result.contains("[第 3 页]") && result.contains("A final step.") && !result.contains("Unrelated"))
+    let duplicate = try await run.call("search_paper", arguments: ["query": "Inference Details"])
+    #expect(duplicate.contains("#1") && !duplicate.contains("Two stages"))
+    let chinese = try await run.call("search_paper", arguments: ["query": "两个阶段"])
+    #expect(chinese.contains("Two stages.") && !chinese.contains("两个阶段"))
+    let table = PaperText(ref: ref, pages: ["[表头] 方法 | 准确率\n[表格转写] XModel | 92.7"], translations: [["", "方法 | 准确率"]])
+    let row = PaperText.search([table], query: "XModel")
+    #expect(row.contains("准确率") && row.contains("92.7"))
+}
+
+@MainActor @Test func readChatLinksToTheReferencedPaperAndRecordsRealUsage() throws {
+    let cited = Reference(id: UUID(), title: "Source", page: 6, excerpt: true)
+    let current = Reference(id: UUID(), title: "Open PDF", page: 6, excerpt: true)
+    let record = ChatRecord(title: "Archive", text: "Previous text", explicit: true, sources: [cited])
+    let question = Message(text: "翻一下归档的会话", papers: [current])
+    let tools = ResearchTools(records: [record])
+    let pending = PendingReply(model: "Model")
+    let item: JSONObject = ["type": "mcp_tool_call", "tool": "read_chat", "arguments": ["chat": 1]]
+    let read = try #require(Codex.progress(["type": "item.started", "item": item], tools: tools))
+    pending.receive(read)
+    #expect(pending.citationSources(for: question).map(\.id) == [cited.id])
+    pending.receive(tools.activity("search_paper", ["query": "figure"]))
+    #expect(pending.citationSources(for: question).map(\.id) == [cited.id, current.id])
+    #expect(!tools.action("list_resources", [:]).contains("网页"))
+    let usage = ["input_tokens": 700, "cached_input_tokens": 500, "output_tokens": 60]
+    pending.receive(try #require(Codex.progress(["type": "turn.completed", "usage": usage], tools: tools)))
+    #expect(pending.activity.usage?.cached == 500 && pending.activity.usage?.input == 700)
+}
+
+@Test func formulaQuestionFindsTheNumberBeyondAPagePrefix() throws {
+    let padding = String(repeating: "other text ", count: 850)
+    let paper = PaperText(ref: Reference(id: UUID(), title: "X", page: 1, excerpt: true),
+                          pages: ["Start", padding + "\n(12) a=b+c\nwhere b is a coefficient."])
+    let prompt = try Prompt.conversation([Message(text: "第 2 页公式（12）的 b 是什么？")], papers: [paper])
+    #expect(prompt.contains("(12) a=b+c") && prompt.contains("coefficient") && prompt.count < 1200)
 }

@@ -236,18 +236,34 @@ struct AssistantMessage: View {
             if let activity {
                 DisclosureGroup {
                     ActivitySteps(steps: activity.steps)
+                    if let usage = activity.usage {
+                        Text("输入 \(usage.input) · 缓存命中 \(usage.cached) · 输出 \(usage.output) tokens")
+                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 } label: {
                     Text("处理过程 · \(activity.seconds) 秒")
                 }.font(.system(size: 12)).foregroundStyle(.secondary)
             }
             AnswerBody(text: text)
-            if sources.count == 1, let source = sources.first, let paper = w.library.paper(source.id) {
-                let pages = Set(text.matches(of: #/\[第\s*(\d+)\s*页\]/#).compactMap { Int($0.output.1) }).sorted()
-                if !pages.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack {
-                            ForEach(pages.filter { $0 > 0 && $0 <= paper.pageCount }, id: \.self) { page in
-                                Button("第 \(page) 页") { w.show(paper, at: page) }.buttonStyle(.link)
+            let options = sources.compactMap { w.library.paper($0.id) }
+            let pages = Set(text.matches(of: #/\[第\s*(\d+)(?:\s*[-–—至]\s*(\d+))?\s*页\]/#).flatMap {
+                [Int($0.output.1), $0.output.2.flatMap { Int($0) }].compactMap { $0 }
+            }).sorted()
+            if !options.isEmpty && !pages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(pages, id: \.self) { page in
+                            let choices = options.filter { page > 0 && page <= $0.pageCount }
+                            if choices.count == 1, let paper = choices.first {
+                                Button("第 \(page) 页") { w.show(paper, at: page) }
+                                    .buttonStyle(.link).help(paper.title)
+                            } else if !choices.isEmpty {
+                                Menu("第 \(page) 页") {
+                                    ForEach(choices) { paper in
+                                        Button(paper.title) { w.show(paper, at: page) }
+                                    }
+                                }.menuStyle(.borderlessButton).fixedSize()
                             }
                         }
                     }

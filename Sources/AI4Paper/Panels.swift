@@ -70,6 +70,7 @@ struct ModelPanel: View {
     @LocalState private var tools = false
     @LocalState private var memory = false
     @LocalState private var endpoint = ""
+    @LocalState private var proxyPort = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
     @LocalState private var action: Task<Void, Never>?
 
@@ -117,11 +118,14 @@ struct ModelPanel: View {
                         VStack(alignment: .leading, spacing: 7) {
                             Toggle("跨会话记忆", isOn: $memory).toggleStyle(.switch)
                                 .font(.system(size: 13, weight: .medium))
-                            Text("关闭时，仅本轮用 @ 或会话名明确指定的记录可供读取。开启后，模型可按需查找其他会话，包括已归档消息和引文。")
+                            Text("关闭时，仅本轮用 @ 指定或明确提及且能唯一匹配标题的会话可读。开启后，模型可按需查找其他会话，包括已归档的消息和引文。")
                                 .fixedSize(horizontal: false, vertical: true)
                         }.padding(12).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
                         field("网页检索服务 · 可选") { TextField("http://127.0.0.1:4496/mcp", text: $endpoint) }
-                        Text("每个对话单独开启联网。留空时 ChatGPT 可直接搜索网页，所有支持工具的模型都可查 Crossref。填写 agent-web-search 的 /mcp 地址后可搜索并读取网页。查询词将发送给检索服务。")
+                        field("Crossref 本机 HTTP 代理端口 · 可选") {
+                            TextField("留空跟随系统，仅用于文献检索", text: $proxyPort)
+                        }
+                        Text("每个会话单独开启联网。ChatGPT 可直接搜网页，也可填入 agent-web-search 地址。文献检索使用 Crossref。检索服务会收到查询词。")
                             .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                     } else if connection.provider == .chatGPT {
                         Text("使用 ChatGPT 订阅").font(.system(size: 17, weight: .semibold))
@@ -179,11 +183,15 @@ struct ModelPanel: View {
                         if !endpoint.trimmed.isEmpty {
                             try Connection(provider: .custom, base: endpoint.trimmed, model: "agent-web-search").validate()
                         }
+                        if !proxyPort.trimmed.isEmpty && !(1...65535).contains(Int(proxyPort.trimmed) ?? 0) {
+                            throw ReadingError("请输入 1 到 65535 之间的端口号。")
+                        }
                         if !tools { try connection.validate() }
                         if !tools && connection.provider != .chatGPT && key.trimmed != savedKey {
                             try KeyStore.save(key.trimmed, account: connection.account)
                         }
                         w.library.memoryEnabled = memory
+                        w.library.literatureProxyPort = Int(proxyPort.trimmed)
                         w.library.searchEndpoint = endpoint.trimmed.isEmpty ? nil : endpoint.trimmed
                         if !tools {
                             w.library.settings[connection.provider.id] = connection
@@ -199,6 +207,7 @@ struct ModelPanel: View {
         .onAppear {
             memory = w.library.memoryEnabled == true
             endpoint = w.library.searchEndpoint ?? ""
+            proxyPort = w.library.literatureProxyPort.map(String.init) ?? ""
             load(w.library.provider)
         }
         .onDisappear { action?.cancel() }

@@ -88,6 +88,7 @@ struct Connection: Codable, Equatable {
             }
         }
         await update(.status("连接 " + label))
+        var run = ToolRun(tools)
         for round in 0...8 {
             try Task.checkCancellation()
             if round == 8 { payload["tools"] = nil }
@@ -104,8 +105,8 @@ struct Connection: Codable, Equatable {
                 let answer: String
                 do {
                     let args = try call.input()
-                    await update(.status(tools.action(call.name, args)))
-                    answer = try await tools.call(call.name, arguments: args)
+                    await update(tools.activity(call.name, args))
+                    answer = try await run.call(call.name, arguments: args)
                 } catch {
                     try Task.checkCancellation()
                     await update(.status("工具未完成 · " + error.localizedDescription))
@@ -373,6 +374,10 @@ enum Codex {
 
     static func progress(_ event: JSONObject, tools: ResearchTools) -> AnswerEvent? {
         let kind = event["type"] as? String
+        if kind == "turn.completed", let usage = event["usage"] as? JSONObject,
+           let input = usage["input_tokens"] as? Int, let output = usage["output_tokens"] as? Int {
+            return .usage(ModelUsage(input: input, cached: usage["cached_input_tokens"] as? Int ?? 0, output: output))
+        }
         if kind == "turn.started" { return .status("模型思考中") }
         guard let item = event["item"] as? JSONObject else { return nil }
         let finished = kind == "item.completed"
@@ -389,7 +394,7 @@ enum Codex {
             if finished {
                 return .status(item["status"] as? String == "failed" ? "工具调用失败" : "模型正在整理资料")
             }
-            return .status(tools.action(item["tool"] as? String ?? "", item["arguments"] as? JSONObject ?? [:]))
+            return tools.activity(item["tool"] as? String ?? "", item["arguments"] as? JSONObject ?? [:])
         case "agent_message":
             if finished, let text = item["text"] as? String { return .text(text) }
             return .status("正在生成回答")
@@ -410,15 +415,26 @@ enum Codex {
         if !model.isEmpty { args += ["--model", model] }
         var clips: [URL] = []
         defer { for clip in clips { try? FileManager.default.removeItem(at: clip) } }
+        var input = instruction + "\n\n" + prompt
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        // An ephemeral reading session needs only the app's own reading guidance.
+        // Keep login, sandbox and tool permissions identical to other requests.
+        if instruction == Prompt.chat {
+            let role = FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-\(UUID()).md")
+            try instruction.write(to: role, atomically: true, encoding: .utf8)
+            clips.append(role)
+            let path = String(decoding: try encoder.encode(role.path), as: UTF8.self)
+            args += ["-c", "model_instructions_file=\(path)", "-c", "features.skip_host_skill_discovery=true"]
+            input = prompt
+        }
         if !tools.definitions.isEmpty, let executable = Bundle.main.executableURL {
             let snapshot = FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-\(UUID()).json")
             try JSONEncoder().encode(tools).write(to: snapshot, options: .atomic)
             clips.append(snapshot)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .withoutEscapingSlashes
             let command = String(decoding: try encoder.encode(executable.path), as: UTF8.self)
             let arguments = String(decoding: try encoder.encode(["--paper-tools", snapshot.path]), as: UTF8.self)
-            args += ["-c", "mcp_servers.paper={command=\(command),args=\(arguments),tool_timeout_sec=55}"]
+            args += ["-c", "mcp_servers.paper={command=\(command),args=\(arguments),tool_timeout_sec=55,env_vars=[\"HTTPS_PROXY\",\"https_proxy\",\"NO_PROXY\",\"no_proxy\"]}"]
         }
         for image in images {
             let clip = FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-\(UUID()).png")
@@ -426,7 +442,7 @@ enum Codex {
             clips.append(clip)
             args += ["--image", clip.path]
         }
-        let (code, output) = try await run(args + ["-"], input: instruction + "\n\n" + prompt) { event in
+        let (code, output) = try await run(args + ["-"], input: input) { event in
             if let activity = progress(event, tools: tools) { await update(activity) }
         }
         var answer = ""

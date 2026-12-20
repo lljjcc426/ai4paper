@@ -103,26 +103,8 @@ struct Library: Codable {
     var settings: [String: Connection] = [:]
     var provider: Provider = .chatGPT
     var searchEndpoint: String?
+    var literatureProxyPort: Int?
     var memoryEnabled: Bool?
-
-    func references(to query: String, excluding id: UUID) -> [UUID] {
-        let other = chats.filter { $0.id != id && !$0.messages.isEmpty }
-        // A bare common phrase is not a grant to open another conversation.
-        let titles = Dictionary(grouping: other) { $0.title.lowercased() }
-        let lower = query.lowercased()
-        var matches = [UUID]()
-        var remaining = lower
-        for title in titles.keys.sorted(by: { $0.count > $1.count }) where !title.isEmpty {
-            let names = [title, "「\(title)」", "《\(title)》", "“\(title)”", "\"\(title)\""]
-            let markers = ["@", "会话", "对话", "会话 ", "对话 "]
-            let mentions = markers.flatMap { prefix in names.map { prefix + $0 } }
-            if let match = mentions.first(where: { remaining.contains($0) }) {
-                if let items = titles[title], items.count == 1 { matches.append(items[0].id) }
-                remaining = remaining.replacingOccurrences(of: match, with: "")
-            }
-        }
-        return matches
-    }
 
     mutating func groupLegacyChats() {
         let ids = Set(papers.map(\.id))
@@ -177,12 +159,13 @@ enum Prompt {
         return try conversation(messages, papers: papers)
     }
 
-    static func conversation(_ messages: [Message], papers: [PaperText]) throws -> String {
+    static func conversation(_ messages: [Message], papers: [PaperText], previous: History? = nil) throws -> String {
         guard let current = messages.last else { return "" }
         let query = current.text
         var content = [String]()
-        let history = history(messages.dropLast(), query: query)
-        if !history.isEmpty { content.append("本对话之前的记录\n" + history) }
+        let history = previous ?? history(messages.dropLast(), query: query, attachments: Set(papers.map(\.ref.id)))
+        if !history.visible.isEmpty { content.append("本对话之前的记录\n" + history.visible) }
+        if !history.omitted.isEmpty { content.append("有省略的历史轮次，可用 search_history 查询。") }
         let limit = budget(count: papers.count)
         for (index, paper) in papers.enumerated() {
             let ref = paper.ref
@@ -191,8 +174,8 @@ enum Prompt {
                 throw ReadingError("「\(ref.title)」没有可提取的文字。可框选附图，或先用 OCR 识别 PDF。")
             }
             let regions = current.quotes.filter { $0.paperID == ref.id }.map(\.page)
-            let source = excerpt(paper.pages, budget: limit, focus: regions + [ref.page], query: query)
-            let scope = paper.pages.reduce(0) { $0 + $1.count } > limit ? "节选，可用工具查找其余页面" : "可提取的正文"
+            let source = excerpt(paper.pages, budget: regions.isEmpty ? limit : min(950, limit), focus: regions + [ref.page], query: query)
+            let scope = source.isEmpty ? "可用 search_paper、read_paper_page 查阅" : "可用工具查阅全文"
             content.append("附件 \(index + 1)《\(ref.title)》（共 \(paper.pages.count) 页，\(scope)）\n" + source)
         }
         var imageIndex = 0
@@ -209,38 +192,54 @@ enum Prompt {
         return content.joined(separator: "\n\n")
     }
 
-    // Pack whole exchanges in order. Reserve space for older, relevant exchanges
-    // without sending the rest of the project or repeating previous attachments.
-    static func history(_ messages: ArraySlice<Message>, query: String) -> String {
+    struct History {
+        var visible = ""
+        var omitted = [String]()
+    }
+
+    // Preserve the question + reply pairing and chronological order. An older
+    // passage can be recovered without widening the scope to other chats.
+    static func history(_ messages: ArraySlice<Message>, query: String, attachments: Set<UUID> = []) -> History {
         var turns = [String]()
         for message in messages {
             if message.isAnswer {
-                if !turns.isEmpty { turns[turns.count - 1] += "\n助手 " + message.text.prefix(3600) }
+                if !turns.isEmpty { turns[turns.count - 1] += "\n助手 " + message.text }
             } else {
                 let quotes = message.quotes.map {
                     "《\($0.title)》\($0.location) " + $0.text + ($0.isEquationPart ? " 原式 " + ($0.equation ?? "") : "")
                 }
-                let papers = message.papers.map(\.title).joined(separator: "、")
-                let context = ([papers] + quotes).filter { !$0.isEmpty }.joined(separator: "\n")
-                turns.append("用户 " + message.text.prefix(2000) + (context.isEmpty ? "" : "\n" + context.prefix(1200)))
+                let papers = message.papers.filter { !attachments.contains($0.id) }.map(\.title)
+                turns.append((["用户 " + message.text] + papers + quotes).joined(separator: "\n"))
             }
         }
-        let terms = PaperText.terms(query)
-        let previous = turns.indices.dropLast(3).map { ($0, PaperText.score(turns[$0], terms: terms)) }
-            .filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }.map(\.0)
-        let order = Array(turns.indices.suffix(3).reversed()) + previous + turns.indices.dropLast(3).reversed()
-        var left = 15_000
-        var selected = Set<Int>()
-        for i in order where !selected.contains(i) && turns[i].count <= left {
-            selected.insert(i)
-            left -= turns[i].count
+        let limit = 6000
+        let full = turns.joined(separator: "\n\n")
+        if full.count <= limit { return History(visible: full) }
+        let hits = Evidence.rank(turns.map { .init(text: $0) }, query: query, width: 1000)
+        let order = Array(turns.indices.suffix(2).reversed()) + [0] + hits.map(\.index) + turns.indices.reversed()
+        var chosen = [Int: String]()
+        var left = limit
+        for i in order where chosen[i] == nil && left > 200 {
+            let width = min(i == turns.count - 1 ? 2800 : 1400, left)
+            let turn = turns[i]
+            let piece: String
+            if turn.count <= width { piece = turn }
+            else if let match = hits.first(where: { $0.index == i }), i != turns.count - 1 {
+                piece = String(match.excerpt.prefix(width)) + "…"
+            } else { piece = String(turn.prefix(width / 2)) + " … " + turn.suffix(width / 2 - 3) }
+            chosen[i] = piece
+            left -= piece.count + 2
         }
-        return selected.sorted().map { turns[$0] }.joined(separator: "\n\n")
+        var history = History()
+        for (i, turn) in turns.enumerated() {
+            if let text = chosen[i] { history.visible += "[第 \(i+1) 轮] " + text + "\n" }
+            if chosen[i] != turn { history.omitted.append("[第 \(i+1) 轮] " + turn) }
+        }
+        return history
     }
 
-    static func budget(count: Int) -> Int { 24_000 / max(1, count) }
+    static func budget(count: Int) -> Int { 4200 / max(1, count) }
 
-    // Prioritize cited pages, the current page, and pages with matching query terms.
     static func excerpt(_ pages: [String], budget: Int, focus: [Int], query: String) -> String {
         if pages.reduce(0, { $0 + $1.count }) <= budget {
             return pages.enumerated().map { "[第 \($0.offset + 1) 页]\n" + $0.element }.joined(separator: "\n")
@@ -252,20 +251,56 @@ enum Prompt {
             let end = match.output.2.flatMap { Int($0) } ?? start
             requested += (start...max(start, min(end, pages.count))).map { $0 - 1 }
         }
-        let terms = PaperText.terms(query)
-        let scores = pages.map { PaperText.score($0, terms: terms) }
-        let ranked = pages.indices.sorted { scores[$0] == scores[$1] ? $0 < $1 : scores[$0] > scores[$1] }
-        let relevant = ranked.filter { scores[$0] > 0 }
-        let order = requested + focus.map { $0 - 1 } + [0] + relevant + [1, pages.count - 1] + ranked
-        var chosen: [Int: String] = [:]
+        let numbers = query.matches(of: #/(?i)(?:公式|方程|等式|式|equation|eq\.?)\s*[(（]?\s*(\d+[a-z]?)/#)
+            .map { "(" + $0.output.1 + ") " }
+        let order = requested + focus.map { $0 - 1 } + pages.indices
+        var selected = [String]()
         var left = budget
-        for index in order where pages.indices.contains(index) && chosen[index] == nil && left > 0 {
-            let page = pages[index]
-            let piece = String(page.prefix(left))
-            chosen[index] = piece + (piece.count < page.count ? " [本页节选]" : "")
-            left -= piece.count
+        if !numbers.isEmpty {
+            for number in numbers {
+                guard let p = order.first(where: { pages.indices.contains($0) &&
+                    pages[$0].split(separator: "\n").contains(where: { $0.hasPrefix(number) }) }) else { continue }
+                let lines = pages[p].components(separatedBy: "\n")
+                guard let i = lines.firstIndex(where: { $0.hasPrefix(number) }) else { continue }
+                let before = i > 0 ? String(lines[i-1].suffix(540)) + "\n" : ""
+                let after = i+1 < lines.count ? "\n" + lines[i+1].prefix(600) : ""
+                let piece = before + lines[i] + after
+                selected.append("[第 \(p+1) 页]\n" + piece)
+                left -= piece.count
+                if left <= 0 { break }
+            }
+            if !selected.isEmpty { return selected.joined(separator: "\n") }
         }
-        return chosen.keys.sorted().map { "[第 \($0 + 1) 页]\n" + chosen[$0]! }.joined(separator: "\n")
+
+        // A history question or an explicit search needs the attachment catalogue
+        // and tools, not a random page. A cited page always takes precedence.
+        if requested.isEmpty && query.contains(#/会话|对话|聊天记录|归档|历史记录|联网|检索工具|搜索工具/#) {
+            return ""
+        }
+        let overview = query.contains(#/(?i)概括|总结|摘要|贡献|核心|综述|全文|summari[sz]e|overview/#)
+        var priorities = requested + (overview ? [0] : focus.map { $0 - 1 })
+        let conclusion = #/(?im)^(?:[\divx.]+\s+)?(?:conclusions?|limitations?|discussion|总结|结论|局限性)\b/#
+        if overview {
+            priorities += pages.indices.filter { pages[$0].contains(conclusion) }
+            priorities += focus.map { $0 - 1 }
+        }
+        let hits = Evidence.rank(pages.map { .init(text: $0) }, query: query, width: 1050)
+        var used = Set<Int>()
+        for page in priorities + hits.map(\.index) + [0, pages.count - 1] {
+            guard left > 0, pages.indices.contains(page), used.insert(page).inserted else { continue }
+            let body = pages[page]
+            let width = min(left, requested.contains(page) ? 2400 : (overview && page == 0 ? 1900 : 1050))
+            let piece: String
+            if overview, let heading = body.firstMatch(of: conclusion) {
+                piece = String(body[heading.range.lowerBound...].prefix(width))
+            } else if !overview, let hit = hits.first(where: { $0.index == page }) {
+                piece = String(hit.excerpt.prefix(width))
+            } else { piece = String(body.prefix(width)) }
+            if !piece.isEmpty { selected.append("[第 \(page+1) 页]\n" + piece) }
+            left -= piece.count
+            if !overview && left <= budget - 1850 { break }
+        }
+        return selected.joined(separator: "\n")
     }
 }
 

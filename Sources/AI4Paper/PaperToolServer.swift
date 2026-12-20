@@ -5,6 +5,7 @@ import Foundation
 enum PaperToolServer {
     static func serve(_ snapshot: String) async throws {
         let tools = try JSONDecoder().decode(ResearchTools.self, from: Data(contentsOf: URL(fileURLWithPath: snapshot)))
+        var run = ToolRun(tools)
         while let line = readLine() {
             guard let request = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSONObject,
                   let id = request["id"] else { continue }
@@ -28,7 +29,7 @@ enum PaperToolServer {
                 let name = params["name"] as? String ?? ""
                 let args = params["arguments"] as? JSONObject ?? [:]
                 do {
-                    let result = try await tools.call(name, arguments: args)
+                    let result = try await run.call(name, arguments: args)
                     reply["result"] = ["content": [["type": "text", "text": result]]]
                 } catch {
                     reply["result"] = ["isError": true, "content": [["type": "text", "text": error.localizedDescription]]] as JSONObject
