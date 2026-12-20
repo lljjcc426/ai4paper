@@ -46,7 +46,8 @@ struct TranslationText {
         // Protect the complete mathematical unit. Tokenizing each index on its
         // own leaves the model free to drop brackets, minus signs and tuple order.
         let scripts = #/(?:[_^]\{(?:[^{}]|\{[^{}]*\})+\}){1,2}/#
-        let indexed = Regex { #/(?:[A-Za-zΑ-ω]\p{M}*|[0-9]+)?/#; scripts }
+        // A footnote on a word must not copy the word's final letter into Chinese.
+        let indexed = Regex { #/(?:\b[A-Za-zΑ-ω]\p{M}*|[0-9]+)?/#; scripts }
         let tuple = Regex {
             "("
             indexed

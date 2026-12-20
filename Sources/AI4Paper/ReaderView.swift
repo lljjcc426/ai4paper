@@ -16,6 +16,7 @@ struct ReaderView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
+                if !w.sidebar && reader.presentation != .split { Color.clear.frame(width: 102, height: 1) }
                 Image(systemName: "doc.richtext").font(.system(size: 15)).foregroundStyle(.secondary)
                 Text(paper.title).lineLimit(1).font(.system(size: 14, weight: .medium)).help(paper.title)
                 if paper.isExample {
@@ -41,7 +42,20 @@ struct ReaderView: View {
                         Button("用预览打开") { NSWorkspace.shared.open([w.files.url(paper.id)], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Preview.app"), configuration: .init()) }
                     } label: { Image(systemName: "ellipsis").frame(width: 23, height: 26) }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    IconButton("xmark", "收起原文", size: 12) { w.closeReader() }
+                    if reader.presentation == .split {
+                        IconButton("arrow.up.left.and.arrow.down.right", "放大论文", size: 13) {
+                            reader.presentation = .floating
+                        }
+                        IconButton("xmark", "收起原文", size: 12) { w.closeReader() }
+                    } else {
+                        Button {
+                            reader.presentation = .split
+                        } label: {
+                            Label("退出完整视图", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 12, weight: .medium)).fixedSize()
+                                .padding(.horizontal, 8).frame(height: 28)
+                        }.buttonStyle(HoverButton(radius: 14))
+                    }
                 }.padding(.horizontal, 5).padding(.vertical, 2).glassPlate()
             }.padding(.horizontal, 14).frame(height: 44)
             if !reader.bilingual {
@@ -104,6 +118,10 @@ struct ReaderView: View {
         .onChange(of: reader.layoutReady, initial: true) { offerTranslation() }
         .onChange(of: reader.requestTranslation) { offerTranslation() }
         .onChange(of: w.library.highlights?[paper.id]) { reader.marks = w.library.highlights?[paper.id] ?? [] }
+        .onChange(of: reader.presentation == .split) {
+            reader.target = nil
+            w.selection = nil
+        }
         .onChange(of: reader.style) { reader.target = nil; w.saveSoon() }
         .onChange(of: reader.page) {
             number = ""

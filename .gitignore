@@ -3,5 +3,29 @@
 .DS_Store
 *.xcuserstate
 xcuserdata/
-.env
 dist/
+
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.keychain-db
+auth.json
+credentials.json
+secrets.json
+.codex/
+
+# Local paper library, transcripts and diagnostic exports
+Library.json
+Library.json.*
+Papers/
+*.reflow.json
+*.pdf
+!Resources/Example.pdf
+*.jsonl
+*.log
+*.xcresult/

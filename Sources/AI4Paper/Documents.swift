@@ -239,11 +239,22 @@ enum PDFText {
     static func joinLine(_ part: String, to buffer: inout String, compounds: Set<String>) {
         if buffer.isEmpty { buffer = part; return }
         if buffer.hasSuffix("-"), part.first?.isLetter == true {
-            let leftWord = buffer.suffix(80).firstMatch(of: #/[A-Za-z]+-$/#)?.output.lowercased() ?? ""
+            let leftWord = buffer.suffix(80).firstMatch(of: #/\p{L}+-$/#)?.output.lowercased() ?? ""
             let rightWord = part.prefix(while: \.isLetter).lowercased()
-            let joined = leftWord.dropLast() + rightWord
+            // Long English compounds can occur only at a column or page
+            // break. Avoid treating a syllable or a split surname as a word.
+            let left = String(leftWord.dropLast())
+            let acronym = buffer.hasSuffix(leftWord.uppercased()) || (left.count <= 3 && rightWord.count > 5)
+            let knownPair = compounds.contains(left) && compounds.contains(rightWord) &&
+                rightWord.count >= 4 && rightWord != "ness" && (buffer.hasSuffix(leftWord) || acronym)
+            let chained = buffer.suffix(64).contains(#/[A-Za-z]+-(?:a|the|of|to|and)-$/#) ||
+                (part.hasPrefix(rightWord + "-") && rightWord.count >= 4 && compounds.contains(rightWord))
+            let modifier = ["cross", "self", "peer"].contains(left) ||
+                rightWord.contains(#/^(?:based|centric|aware|guided|written|generated|grounded|adapted)$/#)
             if !compounds.contains(leftWord + rightWord),
-               part.first?.isLowercase == true || compounds.contains(String(joined)) { buffer.removeLast() }
+               compounds.contains(left + rightWord) || (part.first?.isLowercase == true && !knownPair && !chained && !modifier) {
+                buffer.removeLast()
+            }
         } else if buffer.last?.isASCII == true || part.first?.isASCII == true {
             buffer += " "
         }

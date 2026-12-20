@@ -30,12 +30,21 @@ enum Reflow {
             extracted.append(lines)
             for key in Set(lines.compactMap({ margin($0, bounds) })) { margins[key, default: 0] += 1 }
         }
-        // A compound repeated elsewhere in the paper is stronger evidence than a line-end hyphen.
-        let compounds = Set(extracted.joined().flatMap { line in
-            // Look ahead so adjacent pairs in a multi-hyphen term are all recorded.
-            line.text.matches(of: #/[A-Za-z]+-(?=([A-Za-z]+))|[A-Za-z]*[a-z][A-Z][A-Za-z]+/#)
-                .map { ($0.output.0 + ($0.1 ?? "")).lowercased() }
-        })
+        // Collect intact words too. When a line ends in a hyphen, a spelling
+        // seen elsewhere in the paper takes precedence over a guessed join.
+        var compounds = Set<String>()
+        for line in extracted.joined() {
+            // Look ahead to record both pairs in a multi-hyphen term.
+            for match in line.text.matches(of: #/[A-Za-z]+-(?=([A-Za-z]+))|[A-Za-z]*[a-z][A-Z][A-Za-z]+|[A-Z]{4,}(?=\d)|(?!^)\b[a-z]{3,}\b(?!-)|\b[A-Z]{2,}\b/#) {
+                let word = match.output.0.lowercased()
+                if let next = match.1 {
+                    compounds.insert(word + next.lowercased())
+                    compounds.insert(String(word.dropLast()))
+                } else {
+                    compounds.insert(word)
+                }
+            }
+        }
         for i in 0..<pdf.pageCount {
             try Task.checkCancellation()
             await progress(i + 1)
@@ -50,7 +59,7 @@ enum Reflow {
                 }
                 return keep
             }
-            let analysis = await PageAnalysis.read(page, lines: extracted[i], first: i == 0)
+            let analysis = await PageAnalysis.read(page, lines: extracted[i], first: i == 0, compounds: compounds)
             for j in lines.indices where lines[j].text.contains(PageAnalysis.fusedWords) {
                 lines[j].text = analysis.restoreSpacing(lines[j].text)
             }
@@ -172,8 +181,7 @@ enum Reflow {
                 !first.original.contains(#/^(?:\[\d+\]|\d+\.)\s/#) &&
                 !previous.original.contains(#/[.!?)]$/#)
             if continuedEntry {
-                let hyphen = previous.original.hasSuffix("-")
-                pages[p][j].original = (hyphen ? String(previous.original.dropLast()) : previous.original + " ") + first.original
+                PDFText.joinLine(first.original, to: &pages[p][j].original, compounds: compounds)
             } else if let merged = joined(previous, first, compounds: compounds) {
                 pages[p][j] = merged
             } else { continue }
@@ -196,7 +204,7 @@ enum Reflow {
         if text.contains(#/^TABLE [IVXLCDM]+(?:$|[. ]\s*[A-Z])/#) { return .caption }
         if text.contains(#/^[IVXLCDM]+\.\s+[A-Z][A-Z &-]{3,}$/#) { return .heading }
         if text.firstMatch(of: #/(?i)^(?:fig(?:ure)?\.?|table|图|表)\s*[A-Z]?\d+[a-z]?(?:\s*[:.：]|\s+\|)/#) != nil { return .caption }
-        if text.firstMatch(of: #/(?i)^(?:abstract|introduction|references|conclusions?|acknowledg[e]?ments(?: and disclosure of funding)?|limitations|appendix|(?:\w+ )?paper checklist|bibliography|contents|supplementary material|摘要|引言|参考文献)$/#) != nil { return .heading }
+        if text.firstMatch(of: #/(?i)^(?:abstract|introduction|references|conclusions?|acknowledg[e]?ments?(?: and disclosure of funding)?|limitations|appendix|(?:\w+ )?paper checklist|bibliography|contents|supplementary material|摘要|引言|参考文献)$/#) != nil { return .heading }
         if text.contains(#/^[A-Z]\. \p{Lu}[\p{L}-]+ (?:are|is|and|was|received)\b/#) { return .body }
         if text.count < 110, !text.contains(#/[a-z]\.\s+[A-Z][a-z]+\s/#) || text.count < 60, text.last.map({ !".,;:。；".contains($0) }) == true,
            let match = text.firstMatch(of: #/^((?:\d{1,2}|[A-Z])(?:\.\d+)*)\.?\s+[A-Z\p{Han}]/#) {
@@ -549,7 +557,8 @@ enum Reflow {
                         return ay == by ? a.box.minX < b.box.minX : ay > by
                     }
                 }
-                var text = run.map(\.text).joined(separator: " ").replacing(#/- (?=[a-z])/#, with: "")
+                var text = ""
+                for line in run { PDFText.joinLine(line.text, to: &text, compounds: compounds) }
                 if let end = text.range(of: ": ")?.lowerBound {
                     text = text[..<end].replacing(#/,(?=\p{Lu})/#, with: ", ") + String(text[end...])
                 }
@@ -574,7 +583,11 @@ enum Reflow {
             if let incoming = inserts[i] { flush(); output += incoming }
             if consumed.contains(i) { continue }
             let line = lines[i]
-            let kind = role(line.text)
+            var kind = role(line.text)
+            if line.text.hasSuffix("."), line.text.contains(#/^\d{1,2}(?:\.\d+)+ [A-Z]/#),
+               i + 1 < lines.count, line.box.height > 1.05 * lines[i+1].box.height {
+                kind = role(String(line.text.dropLast()))
+            }
             if references, kind == .caption || (kind == .heading && !line.text.contains(citation) && !line.text.contains(referenceHeading)),
                !line.text.contains(#/^[A-Z]\.\s+\p{Lu}[^,]*(?:,| [A-Z]\.)/#) {
                 flush()
@@ -592,6 +605,7 @@ enum Reflow {
                 if line.text.contains(referenceHeading) { references = true }
                 continue
             }
+            if run.last?.text.last == ".", line.text.contains(#/^[A-Z][A-Za-z/-]{1,24}: [A-Z]/#) { flush() }
             if footnote(line) || kind == .caption || line.text.contains(#/(?i)^(?:(?:abstract|keywords)\b|[•–]\s+|[♦■⋆◆▪]|\d+\.\s+[a-z])/#) { flush() }
             if let start = run.first, let last = run.last {
                 let dy = last.box.midY - line.box.midY
@@ -614,6 +628,16 @@ enum Reflow {
         // PDF content streams can emit the cells at the very end of a page.
         // Place each identified table immediately after its own caption.
         for i in output.indices where output[i].role == .caption && output[i].original.contains(#/(?i)^(?:table|表)/#) {
+            // For bottom captions, keep the caption with the original grid.
+            // The selectable rows are supplementary and can span several screens.
+            if i > 0, output[i-1].role == .tableRow,
+               let table = output[..<i].lastIndex(where: { $0.role != .tableRow }),
+               output[table].role == .table,
+               table == 0 || output[table-1].role != .caption || !output[table-1].original.contains(#/(?i)^(?:table|表)/#) {
+                let caption = output.remove(at: i)
+                output.insert(caption, at: table + 1)
+                continue
+            }
             if let j = output[(i+1)...].firstIndex(where: { $0.role == .table || $0.role == .caption }),
                output[j].role == .table, j > i+1 {
                 let end = output[(j+1)...].firstIndex(where: { $0.role != .tableRow }) ?? output.endIndex
@@ -666,7 +690,7 @@ struct PageAnalysis {
     var raster: CGContext?
     var bounds: CGRect = .zero
 
-    static func read(_ page: PDFPage, lines: [PDFText.Line], first: Bool) async -> PageAnalysis {
+    static func read(_ page: PDFPage, lines: [PDFText.Line], first: Bool, compounds: Set<String> = []) async -> PageAnalysis {
         let b = page.bounds(for: .cropBox)
         let markers = lines.filter { Reflow.role($0.text) == .caption }
         let needsSpacing = lines.contains { $0.text.contains(fusedWords) }
@@ -694,10 +718,12 @@ struct PageAnalysis {
                 // Include exactly the PDF lines that the table crop consumes.
                 let crop = bounds.insetBy(dx: -6, dy: -7)
                 let cells = lines.filter { crop.contains($0.box.center) && Reflow.role($0.text) != .caption }
+                let grouped = table.rows[0].contains { $0.columnRange.count > 1 }
                 guard cells.filter({ $0.text.filter(\.isLetter).count >= 16 }).count >= table.rows.count,
-                      table.rows.allSatisfy({ $0.count == table.columns.count }) else { continue }
+                      table.rows.dropFirst(grouped ? 2 : 0).allSatisfy({ $0.count == table.columns.count }) else { continue }
                 let bottom = cells.map(\.box.minY).min() ?? bounds.minY
                 var rows = [Paragraph]()
+                var header = Array(repeating: "", count: table.columns.count)
                 for (i, row) in table.rows.enumerated() {
                     let fields = row.map { cell in
                         var box = rect(cell.content.boundingRegion).insetBy(dx: -3, dy: 0)
@@ -705,9 +731,20 @@ struct PageAnalysis {
                             box = box.union(CGRect(x: box.minX, y: bottom, width: box.width, height: 1))
                         }
                         let parts = page.selection(for: box)?.selectionsByLine().compactMap { $0.string.map(PDFText.normalize) } ?? []
-                        return Reflow.cellText(parts)
+                        return Reflow.cellText(parts, compounds: compounds)
                     }
-                    rows.append(Paragraph(original: fields.joined(separator: " — "), role: .tableRow))
+                    // A two-tier header still describes one row of columns. Emit
+                    // each group name once and retain the subcolumns in PDF order.
+                    if grouped && i < 2 {
+                        for (cell, text) in zip(row, fields) {
+                            let column = cell.columnRange.lowerBound
+                            if !header[column].isEmpty { header[column] += " / " }
+                            header[column] += text
+                        }
+                        if i == 0 { continue }
+                    }
+                    let values = grouped && i == 1 ? header : fields
+                    rows.append(Paragraph(original: values.joined(separator: " — "), role: .tableRow))
                 }
                 // Reject a grid if a merged/split cell skipped or duplicated PDF text.
                 let digitsAndLetters = { (s: String) in s.filter { $0.isLetter || $0.isNumber }.sorted() }

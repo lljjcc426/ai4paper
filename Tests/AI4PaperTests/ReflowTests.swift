@@ -336,6 +336,31 @@ import Testing
     #expect(pages[0].count == 2 && pages[1].map(\.role) == [.caption])
 }
 
+@Test func detachedSectionLabelAndFullStopStayWithTheHeading() {
+    let lines = [
+        PDFText.Line(text: "4.2", box: CGRect(x: 50, y: 610, width: 16, height: 14)),
+        PDFText.Line(text: "Future Work.", box: CGRect(x: 74, y: 610, width: 126, height: 14)),
+        PDFText.Line(text: "The next step is to measure the effect.", box: CGRect(x: 50, y: 593, width: 216, height: 12))
+    ]
+    let page = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
+                             title: "", number: 4)
+    #expect(page.map(\.role) == [.subheading, .body])
+    #expect(page.first?.original == "4.2 Future Work.")
+}
+
+@Test func wrappedTableCellsKeepCompoundsAndModelNumbers() {
+    #expect(Reflow.cellText(["Long-", "form"], compounds: ["long-form"]) == "Long-form")
+    #expect(Reflow.cellText(["Identi-", "fier"]) == "Identifier")
+    #expect(Reflow.cellText(["Model-", "3"]) == "Model-3")
+    #expect(Reflow.cellText(["low-", "resource"], compounds: ["low", "resource"]) == "low-resource")
+    #expect(Reflow.cellText(["for-", "mally"], compounds: ["for"]) == "formally")
+}
+
+@Test func footnoteAfterAWordProtectsOnlyItsNumber() {
+    let source = TranslationText(Paragraph(original: "New area^{12} with x_{i}.", role: .body))
+    #expect(source.text == "New area⟦1⟧ with ⟦2⟧.")
+}
+
 @Test func captionBelowTableDoesNotTurnNumericProseIntoAnotherTable() {
     func line(_ text: String, _ y: CGFloat) -> PDFText.Line {
         .init(text: text, box: CGRect(x: 60, y: y, width: 480, height: 10))
@@ -345,7 +370,10 @@ import Testing
                  line("with 12 experts and 50 training runs", 369), line("for the 2024 benchmark.", 356)]
     let grid = CGRect(x: 52, y: 430, width: 496, height: 46)
     let page = Reflow.layout(lines: lines, bounds: CGRect(x: 0, y: 0, width: 600, height: 800),
-                             title: "", number: 3, analysis: PageAnalysis(tables: [grid]))
+                             title: "", number: 3, analysis: PageAnalysis(tables: [grid], textRows: [
+                                grid: [Paragraph(original: "First — 132", role: .tableRow)]
+                             ]))
+    #expect(page.prefix(3).map(\.role) == [.table, .caption, .tableRow])
     #expect(page.filter { $0.role == .table }.count == 1)
     #expect(page.last?.role == .body && page.last?.original.contains("2024 benchmark") == true)
 }

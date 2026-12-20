@@ -64,7 +64,7 @@ struct ModelPanel: View {
     @Environment(\.dismiss) private var dismiss
     @LocalState private var connection = Provider.chatGPT.preset
     @LocalState private var key = ""
-    @LocalState private var savedKey = ""
+    @LocalState private var removeKey = false
     @LocalState private var status = ""
     @LocalState private var failed = false
     @LocalState private var tools = false
@@ -154,12 +154,46 @@ struct ModelPanel: View {
                             .font(.system(size: 17, weight: .semibold))
                         field("服务地址") {
                             TextField("https://…/v1", text: $connection.base)
-                                .onChange(of: connection.base) { old, new in
-                                    if old != new { readKey() }
+                                .onChange(of: connection.base) {
+                                    let stored = w.library.settings[connection.provider.id]
+                                    connection.keyID = stored?.base.trimmed == connection.base.trimmed ? stored?.keyID : nil
+                                    key = ""
+                                    removeKey = false
                                 }
                         }
-                        field("模型 ID") { TextField("输入服务商提供的模型 ID", text: $connection.model) }
-                        field("API Key") { SecureField(connection.provider == .custom ? "本机服务可留空" : "只保存在 macOS 钥匙串", text: $key) }
+                        field("模型 ID") {
+                            TextField("输入服务商提供的模型 ID", text: Binding(get: { connection.model }, set: { id in
+                                if id.trimmed != connection.model.trimmed { connection.effort = nil }
+                                connection.model = id
+                            }))
+                        }
+                        if !connection.apiEfforts.isEmpty {
+                            HStack {
+                                Picker("推理强度", selection: $connection.effort) {
+                                    Text("跟随服务默认").tag(nil as String?)
+                                    ForEach(connection.apiEfforts, id: \.self) { level in
+                                        Text(ChatModel.effortName(level)).tag(Optional(level))
+                                    }
+                                }.fixedSize()
+                                Text("支持的档位由模型和服务决定").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        field("API Key") {
+                            HStack {
+                                if removeKey {
+                                    Text("保存后移除该地址的密钥").foregroundStyle(.red)
+                                    Spacer()
+                                    Button("撤销") { removeKey = false }
+                                } else {
+                                    let configured = w.library.settings[connection.provider.id]?.account == connection.account
+                                    let hint = connection.provider == .custom ? "本机服务可留空" : "只保存在 macOS 钥匙串"
+                                    SecureField(configured ? "留空保留原密钥，输入新密钥可替换" : hint, text: $key)
+                                    if configured && key.isEmpty {
+                                        Button("移除密钥") { removeKey = true }.buttonStyle(.link)
+                                    }
+                                }
+                            }
+                        }
                         Text("发送与翻译会将相关文字传给所选服务，按供应商规则计费。修改地址后需单独配置密钥。")
                             .font(.caption).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
@@ -170,7 +204,7 @@ struct ModelPanel: View {
                     }
                 }.padding(.horizontal, 22).padding(.vertical, 17).font(.system(size: 12.5))
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(height: 370)
+            }.frame(height: 410)
                 .animation(reduced ? nil : .snappy(duration: 0.18), value: tools)
             Divider()
             HStack(spacing: 12) {
@@ -191,8 +225,8 @@ struct ModelPanel: View {
                             throw ReadingError("请输入 1 到 65535 之间的端口号。")
                         }
                         if !tools { try connection.validate() }
-                        if !tools && connection.provider != .chatGPT && key.trimmed != savedKey {
-                            try KeyStore.save(key.trimmed, account: connection.account)
+                        if !tools && connection.provider != .chatGPT && (removeKey || !key.trimmed.isEmpty) {
+                            try KeyStore.save(removeKey ? "" : key.trimmed, for: &connection)
                         }
                         w.library.memoryEnabled = memory
                         w.library.literatureProxyPort = Int(proxyPort.trimmed)
@@ -229,14 +263,9 @@ struct ModelPanel: View {
         connection = w.library.connection(for: provider)
         failed = false
         status = ""
-        readKey()
-    }
-    private func readKey() {
+        // Changing model settings shouldn't request access to a stored secret.
         key = ""
-        savedKey = ""
-        if connection.provider == .chatGPT { return }
-        do { key = try KeyStore.read(connection.account); savedKey = key }
-        catch { failed = true; status = error.localizedDescription }
+        removeKey = false
     }
     private func checkLogin(launch: Bool = false) {
         status = launch ? "请在浏览器中完成登录。" : "正在读取登录状态…"
@@ -253,7 +282,8 @@ struct ModelPanel: View {
         action = Task {
             defer { action = nil }
             do {
-                _ = try await connection.answer(system: "Reply briefly without using tools.", prompt: "只回复 OK", testKey: key.trimmed)
+                let testKey = removeKey ? "" : (key.trimmed.isEmpty ? nil : key.trimmed)
+                _ = try await connection.answer(system: "Reply briefly without using tools.", prompt: "只回复 OK", testKey: testKey)
                 status = "连接成功，已收到模型回复。"
             } catch { failed = true; status = Task.isCancelled ? "已停止" : error.localizedDescription }
         }

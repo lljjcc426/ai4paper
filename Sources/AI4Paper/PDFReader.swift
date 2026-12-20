@@ -4,6 +4,8 @@ import WebKit
 
 @Observable @MainActor
 final class ReaderState {
+    enum Presentation { case split, floating, minimized }
+    var presentation = Presentation.split
     var paperID: UUID?
     var pages: [[Paragraph]] = [] { didSet { revision += 1 } }
     var revision = 0

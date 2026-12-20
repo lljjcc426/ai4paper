@@ -145,7 +145,11 @@ final class Workspace {
         library.settings[active.provider.id] = active
         save()
     }
-    var focusComposer = 0
+    var focusComposer = 0 {
+        didSet {
+            if reader.presentation == .minimized { reader.presentation = .floating }
+        }
+    }
     var focusLibrarySearch = 0
 
     // Only the main window orders the list for restoration. Detached windows
@@ -396,6 +400,7 @@ final class Workspace {
         reader.clipping = false
         reader.screenshotTranslation = false
         reader.searchOpen = false
+        reader.presentation = .split
         chat.reader = nil
         save()
     }
@@ -588,7 +593,7 @@ final class Workspace {
         let endpoint = online ? library.searchEndpoint : nil
         let proxyPort = online ? library.literatureProxyPort : nil
         let store = files
-        let label = selectedModel.map { $0.name + " · " + ChatModel.effortName(connection.effort ?? $0.recommended) } ?? connection.label
+        let label = (selectedModel?.name ?? connection.label) + (connection.effort.map { " · " + ChatModel.effortName($0) } ?? "")
         let pending = PendingReply(model: label)
         pending.activity.modelID = connection.model
         pending.activity.requestedWindow = connection.window

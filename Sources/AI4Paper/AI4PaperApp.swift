@@ -245,19 +245,21 @@ struct RootView: View {
                     let width = proxy.size.width
                     let visible = w.opened != nil
                     let split = min(width - 448, max(328, (width * ratio).rounded()))
-                    let chatWidth = visible ? split : width
-                    HStack(spacing: 0) {
-                        ChatView().frame(width: chatWidth)
+                    let expanded = visible && w.reader.presentation != .split
+                    let start = expanded ? 0 : split
+                    ZStack(alignment: .topLeading) {
                         if let paper = w.loadedPaper {
                             ReaderView(paper: paper, reader: w.reader).id(ObjectIdentifier(w.reader)).paperPane()
-                                .frame(width: width - split)
-                                .frame(width: visible ? width - split : 0, alignment: .leading)
+                                .frame(width: width - start, height: proxy.size.height)
+                                .offset(x: start)
                                 .opacity(visible ? 1 : 0)
                                 .allowsHitTesting(visible).accessibilityHidden(!visible).disabled(!visible)
                         }
+                        ChatView(area: proxy.size, dockWidth: visible ? split : width)
                     }
+                    .frame(width: width, height: proxy.size.height, alignment: .topLeading)
                     .overlay(alignment: .leading) {
-                        if visible {
+                        if visible && !expanded {
                             Rectangle().fill(Color.clear).frame(width: 9).contentShape(Rectangle())
                                 .overlay {
                                     Capsule().fill(Color.inkBlue.opacity(hoverDivider || dragStart != nil ? 0.72 : 0))
@@ -268,10 +270,10 @@ struct RootView: View {
                                     if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
                                 }
                                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { value in
-                                    if dragStart == nil { dragStart = chatWidth }
-                                    ratio = max(328, min(width - 448, (dragStart ?? chatWidth) + value.translation.width)) / width
+                                    if dragStart == nil { dragStart = split }
+                                    ratio = max(328, min(width - 448, (dragStart ?? split) + value.translation.width)) / width
                                 }.onEnded { _ in dragStart = nil })
-                                .offset(x: chatWidth - 5)
+                                .offset(x: split - 5)
                         }
                     }
                 }

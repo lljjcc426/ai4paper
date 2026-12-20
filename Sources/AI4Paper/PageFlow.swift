@@ -127,6 +127,16 @@ struct PageFlow {
         var result = [Line]()
         for i in lines.indices {
             let next = lines[i]
+            // A typesetter can place the section number and title in separate runs.
+            // Join them before classifying the heading or its wrapped second line.
+            if let label = result.last, label.text.contains(#/^\d{1,2}(?:\.\d+)+$/#),
+               abs(label.box.midY - next.box.midY) < 2,
+               (0...1.5 * label.box.height).contains(next.box.minX - label.box.maxX),
+               abs(label.box.height - next.box.height) < label.box.height * 0.1,
+               next.text.first?.isUppercase == true {
+                result[result.count-1] = Line(text: label.text + " " + next.text, box: label.box.union(next.box))
+                continue
+            }
             if let last = result.last, i+1 < lines.count,
                last.text.contains(#/^(?:[A-Z]|\d{1,2})(?:\.\d+)*\.? [A-Z]/#),
                last.text.count < 110, !last.text.contains(#/[.!?:;]$/#),
@@ -146,11 +156,20 @@ struct PageFlow {
 }
 
 extension Reflow {
-    static func cellText(_ parts: [String]) -> String {
-        parts.reduce("") { str, part in
-            if str.hasSuffix("-"), part.first?.isLowercase == true { return String(str.dropLast()) + part }
-            return str.isEmpty ? part : str + " " + part
+    static func cellText(_ parts: [String], compounds: Set<String> = []) -> String {
+        // Two stacked names can share a PDF baseline. A trailing comma on
+        // the last name marks a reversed pair in the content stream.
+        if parts.count == 2, parts[1].hasSuffix(","), parts[0].last?.isLetter == true || parts[0].last?.isNumber == true,
+           parts.allSatisfy({ !$0.contains(" ") }) { return parts[1] + " " + parts[0] }
+        var value = ""
+        for part in parts {
+            if value.hasSuffix("-"), part.first?.isNumber == true || value.contains(#/[A-Za-z]+-[A-Za-z]+-$/#) {
+                value += part
+            } else {
+                PDFText.joinLine(part, to: &value, compounds: compounds)
+            }
         }
+        return value
     }
 
     /// When a page contains a text table, Vision may return two

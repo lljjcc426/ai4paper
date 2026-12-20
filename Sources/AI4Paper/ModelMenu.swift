@@ -30,6 +30,8 @@ struct ModelMenu: View {
     var body: some View {
         let connection = w.connection
         let model = w.selectedModel
+        let efforts = model?.efforts ?? connection.apiEfforts
+        let effortName = connection.effort.map(ChatModel.effortName) ?? "默认"
         HStack(spacing: 6) {
             Menu {
                 Section("ChatGPT 订阅") {
@@ -67,25 +69,31 @@ struct ModelMenu: View {
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: model != nil, vertical: true)
                 .accessibilityLabel("选择模型 " + (model?.name ?? connection.label))
                 .help("选择模型 · " + connection.provider.rawValue)
-            if let model, let effort = connection.effort, !model.efforts.isEmpty {
+            if !efforts.isEmpty {
                 Menu {
                     Section("推理强度") {
-                        ForEach(model.efforts, id: \.self) { level in
+                        if connection.provider != .chatGPT {
+                            Button { w.configure { $0.effort = nil } } label: {
+                                if connection.effort == nil { Label("跟随服务默认", systemImage: "checkmark") }
+                                else { Text("跟随服务默认") }
+                            }
+                        }
+                        ForEach(efforts, id: \.self) { level in
                             Button { w.configure { $0.effort = level } } label: {
-                                let name = ChatModel.effortName(level) + (model.recommended == level ? "（默认）" : "")
-                                if level == effort { Label(name, systemImage: "checkmark") }
+                                let name = ChatModel.effortName(level) + (model?.recommended == level ? "（默认）" : "")
+                                if level == connection.effort { Label(name, systemImage: "checkmark") }
                                 else { Text(name) }
                             }
                         }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(ChatModel.effortName(effort))
+                        Text(effortName)
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                     }
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("推理强度 " + ChatModel.effortName(effort))
-                    .help("推理强度 · 模型按需使用工具")
+                    .accessibilityLabel("推理强度 " + effortName)
+                    .help(connection.provider == .chatGPT ? "推理强度 · 模型按需使用工具" : "推理强度 · 支持的档位由模型和 API 服务决定")
             }
         }.font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
     }

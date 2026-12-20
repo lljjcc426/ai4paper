@@ -30,8 +30,22 @@ struct Connection: Codable, Equatable {
     var model: String
     var effort: String?
     var window: Int?
-    var account: String { provider.rawValue + "@" + base.trimmed }
+    // Only the item identifier is saved in the library. Older entries have no suffix.
+    var keyID: UUID?
+    var account: String { provider.rawValue + "@" + base.trimmed + (keyID.map { "#" + $0.uuidString } ?? "") }
     var label: String { model.trimmed.isEmpty ? provider.rawValue : model.trimmed }
+
+    var apiPayload: JSONObject {
+        var payload: JSONObject = ["model": model.trimmed, "stream": true]
+        guard let effort else { return payload }
+        switch provider {
+        case .openAI, .custom, .gemini, .deepSeek: payload["reasoning_effort"] = effort
+        case .openRouter: payload["reasoning"] = ["effort": effort]
+        case .anthropic: payload["output_config"] = ["effort": effort]
+        case .chatGPT: break
+        }
+        return payload
+    }
 
     func validate() throws {
         if provider == .chatGPT { return }
@@ -60,7 +74,7 @@ struct Connection: Codable, Equatable {
         var request = URLRequest(url: endpoint, timeoutInterval: 180)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var payload: [String: Any] = ["model": model.trimmed, "stream": true]
+        var payload = apiPayload
         var user: [String: Any] = ["role": "user", "content": prompt]
         if !images.isEmpty {
             var parts: [[String: Any]] = [["type": "text", "text": prompt]]
@@ -95,7 +109,6 @@ struct Connection: Codable, Equatable {
         await update(.status("连接 " + label))
         var run = ToolRun(tools)
         var requestedSearch = false
-        if provider == .openAI, let effort { payload["reasoning_effort"] = effort }
         for round in 0...8 {
             try Task.checkCancellation()
             if round == 8 { payload["tools"] = nil }
@@ -277,37 +290,73 @@ struct ModelResponse {
 }
 
 enum KeyStore {
+    // The existing items use the macOS file-based keychain. Its UI setting is
+    // shared, so serialize access and restore it before leaving this scope.
+    private static let lock = NSLock()
+    static func withoutPrompt<T>(_ operation: () throws -> T) throws -> T {
+        try lock.withLock {
+            var previous: DarwinBoolean = false
+            guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
+                throw ReadingError("无法静默访问钥匙串，已取消操作。")
+            }
+            defer { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
+            return try operation()
+        }
+    }
+
+    private static let authorizationRequired = [errSecInteractionNotAllowed, errSecInteractionRequired, errSecAuthFailed]
+
     static func item(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.lljjcc426.AI4Paper",
          kSecAttrAccount as String: account]
     }
 
-    static func read(_ account: String) throws -> String {
+    private static func lookup(_ account: String) -> (OSStatus, Data?) {
         var query = item(account)
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
         let code = SecItemCopyMatching(query as CFDictionary, &value)
+        return (code, value as? Data)
+    }
+
+    static func read(_ account: String) throws -> String {
+        let (code, value) = try withoutPrompt { lookup(account) }
         if code == errSecItemNotFound { return "" }
-        guard code == errSecSuccess, let data = value as? Data else {
+        if authorizationRequired.contains(code) {
+            throw ReadingError("当前版本无法直接读取原密钥。请在「模型设置」重新填写 API Key 并保存，无需输入 Mac 密码。")
+        }
+        guard code == errSecSuccess, let data = value else {
             throw ReadingError("无法读取钥匙串（\(code)）。")
         }
         return String(decoding: data, as: UTF8.self)
     }
 
-    static func save(_ token: String, account: String) throws {
-        let query = item(account)
-        let data = [kSecValueData as String: Data(token.utf8)]
-        var status: OSStatus
-        if token.isEmpty {
-            status = SecItemDelete(query as CFDictionary)
-            if status == errSecItemNotFound { return }
-        } else {
-            status = SecItemUpdate(query as CFDictionary, data as CFDictionary)
-            if status == errSecItemNotFound {
-                status = SecItemAdd(query.merging(data) { _, new in new } as CFDictionary, nil)
+    static func save(_ token: String, for connection: inout Connection) throws {
+        var target = connection
+        let status = try withoutPrompt {
+            let query = item(target.account) as CFDictionary
+            if token.isEmpty {
+                let result = SecItemDelete(query)
+                return result == errSecItemNotFound ? errSecSuccess : result
             }
+            let data = [kSecValueData as String: Data(token.utf8)]
+            // A file-based item can allow an update but refuse a subsequent read.
+            let result = lookup(target.account).0
+            if result == errSecSuccess { return SecItemUpdate(query, data as CFDictionary) }
+            if authorizationRequired.contains(result) {
+                // Re-signed builds may not own the old item. Store the newly
+                // entered key separately, leaving the protected item untouched.
+                target.keyID = UUID()
+            } else if result != errSecItemNotFound { return result }
+            let entry = item(target.account).merging(data) { _, new in new }
+            return SecItemAdd(entry as CFDictionary, nil)
+        }
+        if authorizationRequired.contains(status) {
+            throw ReadingError("钥匙串不允许静默更改密钥，未保存本次更改。")
         }
         if status != errSecSuccess { throw ReadingError("无法更新钥匙串（\(status)）。") }
+        connection.keyID = target.keyID
     }
 }
 

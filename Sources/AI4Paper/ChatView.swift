@@ -1,42 +1,77 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct FloatingChatPosition {
+    private var origin: CGPoint?
+    private var dragStart: CGPoint?
+
+    // Keep the handle reachable when the sidebar, composer or window changes size.
+    func point(in area: CGSize, size: CGSize) -> CGPoint {
+        let maxX = area.width - size.width - 12, maxY = area.height - size.height - 12
+        let desired = origin ?? CGPoint(x: (area.width - size.width) / 2, y: maxY - 6)
+        return CGPoint(x: min(maxX, max(12, desired.x)), y: min(maxY, max(54, desired.y)))
+    }
+
+    mutating func drag(from point: CGPoint, translation: CGSize) {
+        let start = dragStart ?? point
+        dragStart = start
+        origin = CGPoint(x: start.x + translation.width, y: start.y + translation.height)
+    }
+
+    mutating func finish(in area: CGSize, size: CGSize) {
+        origin = point(in: area, size: size)
+        dragStart = nil
+    }
+}
+
 struct ChatView: View {
     @Environment(Workspace.self) private var w
+    let area: CGSize
+    let dockWidth: CGFloat
     @LocalState private var dropping = false
+    @LocalState private var composerHeight: CGFloat = 175
+    @LocalState private var position = FloatingChatPosition()
+
     var body: some View {
+        let floating = w.reader.presentation != .split && w.opened != nil
+        let compact = floating && w.reader.presentation == .minimized
+        let width = floating ? min(520, area.width - 24) : dockWidth
+        let transcriptHeight = w.chat.messages.isEmpty ? 0 : min(252, area.height * 0.28)
+        let height = floating ? min(42 + composerHeight + transcriptHeight, area.height - 108) : area.height
+        let size = compact ? CGSize(width: 256, height: 42) : CGSize(width: width, height: height)
+        let point = floating ? position.point(in: area, size: size) : .zero
+        let shape = RoundedRectangle(cornerRadius: floating ? 20 : 0, style: .continuous)
         VStack(spacing: 0) {
-            TopLine {
-                VStack(alignment: .leading, spacing: 1) {
-                    if let paper = w.project {
-                        Text(paper.title).font(.system(size: 11)).foregroundStyle(.secondary)
-                            .lineLimit(1).help(paper.title)
-                    }
-                    Text((w.chat.archived == true ? "已归档 · " : "") + w.chat.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).help(w.chat.title)
-                }
-                Spacer(minLength: 0)
-                if !w.chat.untouched || w.paperToReopen != nil {
-                    HStack(spacing: 3) {
-                        if let paper = w.paperToReopen {
-                            IconButton("rectangle.righthalf.inset.filled", "显示原文") { w.show(paper) }
-                        }
-                        if !w.chat.untouched {
-                            Menu { ConversationActions(item: w.chat) } label: {
-                                Image(systemName: "ellipsis").frame(width: 24, height: 25)
-                            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("对话操作")
-                        }
-                    }.padding(3).glassPlate(interactive: true)
-                }
+            if floating {
+                floatingBar(at: point, size: size, compact: compact)
+                    .frame(width: size.width, height: 42)
+            } else {
+                titleBar
             }
-            Group {
-                if w.chat.messages.isEmpty { ChatWelcome() }
-                else { Transcript().id(w.chat.id) }
+            VStack(spacing: 0) {
+                Group {
+                    if w.chat.messages.isEmpty {
+                        if !floating { ChatWelcome() }
+                    } else { Transcript().id(w.chat.id) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Composer().id(w.chat.id).frame(maxWidth: 760)
+                    .padding(.horizontal, floating ? 10 : 15).padding(.bottom, floating ? 10 : 16)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Composer().id(w.chat.id).frame(maxWidth: 760).padding(.horizontal, 15).padding(.bottom, 16)
+            .frame(width: width, height: max(0, height - (floating ? 42 : 54)), alignment: .bottom)
+            .opacity(compact ? 0 : 1).accessibilityHidden(compact).allowsHitTesting(!compact).disabled(compact)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .clipShape(shape)
+        .background {
+            if floating {
+                shape.fill(Color.sheet)
+                    .overlay { shape.strokeBorder(Color.hairline) }
+                    .shadow(color: .black.opacity(0.16), radius: 16, y: 6)
+            }
+        }
+        .contentShape(shape)
         .onDrop(of: [.paperQuote, .fileURL, .plainText], isTargeted: $dropping) { providers in
             if w.dropFiles(providers, attach: true) { return true }
             guard let item = providers.first else { return false }
@@ -47,6 +82,58 @@ struct ChatView: View {
                 RoundedRectangle(cornerRadius: 14).fill(Color.inkBlue.opacity(0.045))
                     .strokeBorder(Color.inkBlue, style: StrokeStyle(lineWidth: 2, dash: [6]))
                     .padding(6).allowsHitTesting(false)
+            }
+        }
+        .offset(x: point.x, y: point.y)
+    }
+
+    private func floatingBar(at point: CGPoint, size: CGSize, compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 9) {
+                Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+                Text(w.chat.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .frame(maxHeight: .infinity).contentShape(Rectangle()).help("拖动对话窗口")
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { position.drag(from: point, translation: $0.translation) }
+                .onEnded { _ in position.finish(in: area, size: size) })
+            .allowsWindowActivationEvents(true)
+            if !compact && !w.chat.untouched {
+                Menu { ConversationActions(item: w.chat) } label: {
+                    Image(systemName: "ellipsis").frame(width: 24, height: 25)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("对话操作")
+            }
+            IconButton(compact ? "chevron.up" : "minus", compact ? "展开对话" : "最小化对话", size: 12) {
+                if !compact { NSApp.keyWindow?.makeFirstResponder(nil) }
+                w.reader.presentation = compact ? .floating : .minimized
+            }
+        }
+        .padding(.leading, 16).padding(.trailing, 10)
+        .overlay(alignment: .bottom) { if !compact { Divider() } }
+    }
+
+    private var titleBar: some View {
+        TopLine {
+            VStack(alignment: .leading, spacing: 1) {
+                if let paper = w.project {
+                    Text(paper.title).font(.system(size: 11)).foregroundStyle(.secondary)
+                        .lineLimit(1).help(paper.title)
+                }
+                Text((w.chat.archived == true ? "已归档 · " : "") + w.chat.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).help(w.chat.title)
+            }
+            Spacer(minLength: 0)
+            if !w.chat.untouched || w.paperToReopen != nil {
+                HStack(spacing: 3) {
+                    if let paper = w.paperToReopen {
+                        IconButton("rectangle.righthalf.inset.filled", "显示原文") { w.show(paper) }
+                    }
+                    if !w.chat.untouched {
+                        Menu { ConversationActions(item: w.chat) } label: {
+                            Image(systemName: "ellipsis").frame(width: 24, height: 25)
+                        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("对话操作")
+                    }
+                }.padding(3).glassPlate(interactive: true)
             }
         }
     }

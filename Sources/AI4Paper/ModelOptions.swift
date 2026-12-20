@@ -50,6 +50,34 @@ struct ChatModel: Identifiable {
 }
 
 extension Connection {
+    // API endpoints don't share the subscription's model catalog. A nil effort
+    // always leaves the choice to the service, including for third-party aliases.
+    var apiEfforts: [String] {
+        let id = model.trimmed.lowercased()
+        let standard = ["low", "medium", "high"]
+        switch provider {
+        case .chatGPT: return []
+        case .openAI, .custom:
+            if id.hasPrefix("gpt-4") || id.hasPrefix("gpt-3.5") { return [] }
+            if id.hasPrefix("gpt-6") { return standard + ["xhigh", "max"] }
+            if id.hasPrefix("gpt-5.") {
+                return id.hasPrefix("gpt-5.1") ? standard : standard + ["xhigh"]
+            }
+            if id.hasPrefix("gpt-5") { return ["minimal"] + standard }
+            if id.hasPrefix("o1") || id.hasPrefix("o3") || id.hasPrefix("o4") { return standard }
+            return standard + ["xhigh", "max"]
+        case .deepSeek: return ["low", "high", "max"]
+        case .gemini:
+            return ["gemini-helium", "gemini-4-neon", "gemini-4-hydrogen"].contains(id) ? standard + ["xhigh"] : standard
+        case .anthropic:
+            if id.hasPrefix("claude-3") || id.hasPrefix("claude-4") || id.hasPrefix("claude-haiku-4") { return [] }
+            if id.contains("-4-5") { return id.hasPrefix("claude-opus") ? standard : [] }
+            if id.contains("-4-6") { return standard + ["max"] }
+            return standard + ["xhigh", "max"]
+        case .openRouter: return ["minimal"] + standard + ["xhigh", "max"]
+        }
+    }
+
     func resolved(_ models: [ChatModel]) -> Self {
         guard provider == .chatGPT else { return self }
         let chosen = model.trimmed.isEmpty ? models.first(where: \.isDefault) : models.first { $0.id == model }

@@ -1,6 +1,23 @@
 import Testing
 import Foundation
+import Security
 @testable import AI4Paper
+
+@Test func keychainAccessDoesNotPromptAndRestoresInteractionOnError() throws {
+    var before: DarwinBoolean = false
+    var during: DarwinBoolean = true
+    var after: DarwinBoolean = false
+    #expect(SecKeychainGetUserInteractionAllowed(&before) == errSecSuccess)
+    #expect(throws: ReadingError.self) {
+        try KeyStore.withoutPrompt {
+            #expect(SecKeychainGetUserInteractionAllowed(&during) == errSecSuccess)
+            throw ReadingError("Cancelled")
+        }
+    }
+    #expect(SecKeychainGetUserInteractionAllowed(&after) == errSecSuccess)
+    #expect(!during.boolValue)
+    #expect(before.boolValue == after.boolValue)
+}
 
 @Test func projectionRetainsInitialValuesAndChangesAmongLongFollowUps() async throws {
     let attachments = [UUID(), UUID()]
@@ -75,6 +92,31 @@ import Foundation
     #expect(choice.resolved([option]).window == 120000)
     #expect(choice.resolved([option]).effort == "low")
     #expect(Provider.custom.preset.resolved([option]) == Provider.custom.preset)
+}
+
+@Test func apiEffortFollowsTheConnectionAndUsesTheProvidersRequestFormat() throws {
+    var api = Provider.openAI.preset
+    api.model = "gpt-6-demo"
+    #expect(api.apiEfforts == ["low", "medium", "high", "xhigh", "max"])
+    #expect(api.apiPayload["reasoning_effort"] == nil)
+    api.effort = "high"
+    let saved = try JSONDecoder().decode(Connection.self, from: JSONEncoder().encode(api))
+    #expect(saved.resolved([]).apiPayload["reasoning_effort"] as? String == "high")
+    #expect(Provider.chatGPT.preset.apiEfforts.isEmpty)
+
+    for provider in [Provider.custom, .gemini, .deepSeek, .anthropic, .openRouter] {
+        var connection = provider.preset
+        #expect(connection.apiEfforts.contains("high"))
+        connection.effort = "high"
+        let payload = connection.apiPayload
+        if provider == .openRouter || provider == .anthropic {
+            let field = provider == .openRouter ? "reasoning" : "output_config"
+            #expect((payload[field] as? [String: String])?["effort"] == "high")
+            #expect(payload["reasoning_effort"] == nil)
+        } else {
+            #expect(payload["reasoning_effort"] as? String == "high")
+        }
+    }
 }
 
 @Test func webAccessFollowsThisQuestionNotLastTurnOrEffort() {

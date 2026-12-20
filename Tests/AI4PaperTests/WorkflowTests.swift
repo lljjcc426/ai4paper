@@ -108,15 +108,19 @@ private func temporaryStore() -> Papers {
     w.selection = quote
     let item = w.dragProvider(for: quote)
     w.selection = nil
+    w.reader.presentation = .minimized
     try #require(w.dropSelection(item))
     for _ in 0..<100 where w.chat.quotes.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
     #expect(w.chat.quotes == [quote])
+    #expect(w.reader.presentation == .floating)
     #expect(w.chat.draft.isEmpty)
     w.addQuote(quote)
     #expect(w.chat.quotes.count == 1)
     w.goTo(quote)
     #expect(w.reader.bilingual && w.reader.page == 2 && w.reader.paragraphTarget == 1)
     #expect(quote.location.contains("译文"))
+    w.closeReader()
+    #expect(w.reader.presentation == .split)
 }
 
 @MainActor @Test func switchingChatsDuringImportPreservesTheTarget() async throws {

@@ -15,7 +15,7 @@ article{width:min(calc(100% - 76px),var(--width));margin:auto}
 @media(max-width:525px){article{width:calc(100% - 46px)}}
 .block{position:relative;overflow-wrap:anywhere;margin:0 0 max(24px,1.25em)}
 .title{font-family:Georgia,'Times New Roman','PingFang SC',serif;font-size:1.5em;font-weight:400;line-height:1.39;letter-spacing:.01em;margin-bottom:1.05em}
-.heading,.subheading{font-weight:700;margin-top:1.65em;margin-bottom:max(24px,1em);line-height:1.4}
+.heading,.subheading{scroll-margin-top:12px;font-weight:700;margin-top:1.65em;margin-bottom:max(24px,1em);line-height:1.4}
 .heading{font-size:1.18em}
 .caption{font-size:.9em;line-height:1.48;margin-bottom:1.45em}
 .reference{font-size:.85em;line-height:1.45;margin:0 0 1em;padding-left:1.85em}
@@ -29,6 +29,17 @@ article{width:min(calc(100% - 76px),var(--width));margin:auto}
 .tableRow .retranslate{top:.85em}
 .tableRow:not(:has(+.tableRow)){margin-bottom:1.7em}
 .tableRow b{font-weight:600}
+.rowset{display:grid;overflow:auto;max-height:min(510px,65vh);overscroll-behavior-x:contain;
+  margin:0 0 1.7em;border-block:1px solid var(--ink);font:clamp(12px,.74em,18px)/1.46 -apple-system,'PingFang SC',sans-serif}
+.rowset .block,.rowset .fields{display:grid;grid-template-columns:subgrid;grid-column:1/-1;margin:0;padding:0;font:inherit}
+.rowset .block:first-child{position:sticky;top:0;z-index:2;font-weight:600;--cell:color-mix(in srgb,var(--ink) 6%,var(--page))}
+.rowset .block>:is(.source,.zh):not(.fields){grid-column:1/-1;padding:6px 10px}
+.fields>span{padding:7px 10px;background:var(--cell,var(--page));white-space:normal}
+.fields>span:first-child{position:sticky;left:0;z-index:1;font-weight:600;border-right:1px solid var(--edge)}
+.fields>span:last-child{padding-right:30px}
+.rowset .retranslate{right:0;top:4px}
+.fields .sep{font-size:0}
+@media print{.rowset{max-height:none;overflow:visible}}
 .eyebrow{font-weight:600;margin-top:1.5em;margin-bottom:.65em}
 .list-item{padding-left:1.1em;margin-bottom:.72em}
 .list-item>.source,.list-item>.zh{text-indent:-1.1em}
@@ -176,8 +187,14 @@ function navigate(a,kind,number){
   const elsewhere=!local && !fallback && article.querySelectorAll('[id^="'+kind+'-"][id$="-'+number+'"]')
   const entry=(local||fallback||(elsewhere.length===1?elsewhere[0]:null))?.closest('.block,.media')
   if(!entry)return
-  const media=kind==='figure'?entry.previousElementSibling:kind==='table'?entry.nextElementSibling:null
-  const target=media?.classList.contains('media')?media:entry
+  let target=entry
+  if(kind==='figure' || kind==='table'){
+    let previous=entry.previousElementSibling
+    while(previous?.matches('.tableRow,.rowset'))previous=previous.previousElementSibling
+    const candidates=kind==='table'?[entry.nextElementSibling,previous]:[previous,entry.nextElementSibling]
+    const media=candidates.find(el=>el?.matches('.media.'+kind))
+    if(media)target=media
+  }
   const before=origin.getBoundingClientRect().top
   back.hidden=false
   back.onclick=()=>{scrollBy(0,origin.getBoundingClientRect().top-before);back.hidden=true}
@@ -231,8 +248,21 @@ function addText(el,text){
     }
   })
 }
-function textBlock(el,text,role){
+function textBlock(el,text,role,columns){
   el.replaceChildren()
+  if(columns){
+    const cells=text.split(' — ')
+    el.classList.toggle('fields',cells.length===columns)
+    if(cells.length===columns){
+      cells.forEach((value,i)=>{
+        const cell=make('span')
+        // Preserve text offsets used by quotes and highlights.
+        if(i)cell.append(make('span','sep',' — '))
+        addText(cell,value);el.append(cell)
+      })
+      return
+    }
+  }
   const lead=role==='tableRow'?text.match(/^.{1,88}?(?=\s*[—–]\s*)/u)
       :role==='body'&&/^[♦■⋆◆▪]/u.test(text)?text.match(/^[♦■⋆◆▪].{2,90}?(?:\.(?=\s|$)|。)/u)
       :role==='caption'?text.match(/^(?:Fig(?:ure)?\.?|Table|[图表])\s*(?:S?\d+|[IVXLCDM]+(?![A-Za-z]))(?:[:.：]|\s*\|)?/i)
@@ -267,7 +297,7 @@ function translatedBlock(el,item){
       return
     }
   }
-  textBlock(el,translation,role)
+  textBlock(el,translation,role,el.closest('.rowset')?.columns)
 }
 function button(text,action,cb){
   const b=make('button','',text)
@@ -311,6 +341,11 @@ function readingLine(){
 }
 function rememberPosition(){
   if(scrollY<=0)return null
+  // A heading reached from the outline should stay just under the toolbar
+  // when the column widens, even if the figure below changes height.
+  const top=parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)
+  const heading=document.elementFromPoint(innerWidth/2,top+22)?.closest('.heading,.subheading')
+  if(heading)return {el:heading,offset:heading.getBoundingClientRect().top}
   const y=readingLine()
   for(const dy of [0,24,-24,48,-48]){
     const el=document.elementFromPoint(innerWidth/2,y+dy)?.closest('.block,.media')
@@ -323,7 +358,7 @@ function rememberPosition(){
 function restorePosition(pos){
   if(!pos?.el.isConnected)return
   const r=pos.el.getBoundingClientRect()
-  if(r.height)scrollBy(0,r.top+pos.fraction*r.height-readingLine())
+  if(r.height)scrollBy(0,r.top-(pos.offset??(readingLine()-pos.fraction*r.height)))
 }
 window.addEventListener('resize',()=>{
   fitFormulas(article)
@@ -523,9 +558,28 @@ function build(data){
   data.forEach((page,p)=>{
     const section=make('section');section.id='page'+p;section.dataset.page=p
     if(!page.length && coveredThrough<=p){section.className='empty';section.append(button('查看原始 PDF 第 '+(p+1)+' 页','pdf',()=>send('pdf',{page:p})))}
+    let rowset
     page.forEach((item,i)=>{
       if(item.endPage)coveredThrough=item.endPage
       const role=item.role||'body', el=make(item.box?'figure':role==='author'?'details':'div','block '+role)
+      if(role==='tableRow' && page[i-1]?.role!=='tableRow'){
+        let end=i+1
+        while(page[end]?.role==='tableRow')end++
+        const rows=page.slice(i,end).map(row=>row.original.split(' — '))
+        const columns=rows[0].length
+        if(columns>=3 && rows.length>1 && rows.every(row=>row.length===columns)){
+          rowset=make('div','rowset')
+          rowset.columns=columns
+          rowset.style.gridTemplateColumns=rows[0].map((_,column)=>{
+            if(!column)return 'min(33vw,13em)'
+            const longest=Math.max(...rows.map(row=>row[column].length))
+            return longest<=9?'8em':longest<=22?'12em':'16em'
+          }).join(' ')
+          rowset.setAttribute('aria-label','表格，可左右滚动查看各列')
+          section.append(rowset)
+        }
+      }
+      if(role!=='tableRow')rowset=null
       if(role==='heading'||role==='title'){
         if(references){part++;references=false}
         references=/^(references|bibliography|参考文献)$/i.test(item.original)
@@ -562,7 +616,7 @@ function build(data){
           const dest=targets.get(item)
           if(dest)source.id=dest[0]+'-'+part+'-'+dest[1]
         }else if(role==='body'&&/^(?:[–•]|\d+\.)\s+/.test(item.original))el.classList.add('list-item')
-        textBlock(source,item.original,role);el.append(source)
+        textBlock(source,item.original,role,rowset?.columns);el.append(source)
         const action=button('译','translate',()=>send('translate',pos(el)))
         action.className='retranslate';el.append(action)
         if(/[\uFFFD\uE000-\uF8FF]/.test(item.original)){
@@ -571,7 +625,8 @@ function build(data){
         }
         blocks.push({p,i,role,el,action})
       }
-      section.append(el)
+      const parent=rowset||section
+      parent.append(el)
     })
     article.append(section)
   })
@@ -586,8 +641,9 @@ function update(data,settings){
     const {el,p,i,role,action}=block,t=data[p][i].translation
     const previous=el.querySelector('.zh')
     if(t && block.last!==t){
-      const translated=previous||make('div','zh');translated.lang='zh-CN';translatedBlock(translated,data[p][i])
+      const translated=previous||make('div','zh');translated.lang='zh-CN'
       if(!previous)el.insertBefore(translated,action)
+      translatedBlock(translated,data[p][i])
       el.classList.add('paired');block.last=t
     }
     action.title=t?'重新翻译本段':'翻译本段'
@@ -607,7 +663,10 @@ function update(data,settings){
 function jump(p,i){
   const target=document.getElementById('p'+p+'-'+i)
   const page=document.getElementById('page'+p)
-  if(target){target.scrollIntoView({block:'center'});target.animate([{background:'#aaa2ff42'},{background:'transparent'}],{duration:1450})}
+  if(target){
+    target.scrollIntoView({block:target.matches('.heading,.subheading')?'start':'center'})
+    target.animate([{background:'#aaa2ff42'},{background:'transparent'}],{duration:1450})
+  }
   else if(p===0)scrollTo(0,0)
   else if(page)page.scrollIntoView()
   report()
@@ -832,6 +891,11 @@ function selectionSpans(range){
 }
 function rectangle(el){
   const r=el.getBoundingClientRect()
+  const grid=el.closest?.('.rowset')
+  if(grid){
+    const bounds=grid.getBoundingClientRect(),top=Math.max(r.top,bounds.top)
+    return [bounds.x,top,bounds.width,Math.min(r.bottom,bounds.bottom)-top]
+  }
   return [r.x,r.y,r.width,r.height]
 }
 // Publish only changes of target. One native overlay owns both the tint

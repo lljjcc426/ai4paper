@@ -280,3 +280,51 @@ import SwiftUI
         """)
     #expect(text as? String == "不能|迁移")
 }
+
+@Test func floatingChatTracksOneDragAcrossUpdatesAndFitsTheWorkspace() {
+    var position = FloatingChatPosition()
+    let size = CGSize(width: 520, height: 400), area = CGSize(width: 1000, height: 800)
+    let start = position.point(in: area, size: size)
+    position.drag(from: start, translation: CGSize(width: -20, height: -10))
+    position.drag(from: position.point(in: area, size: size), translation: CGSize(width: -90, height: -120))
+    let moved = position.point(in: area, size: size)
+    #expect(moved == CGPoint(x: start.x - 90, y: start.y - 120))
+    position.finish(in: area, size: size)
+    position.drag(from: moved, translation: CGSize(width: 400, height: -500))
+    #expect(position.point(in: CGSize(width: 800, height: 670), size: size) == CGPoint(x: 268, y: 54))
+}
+
+@MainActor @Test func wideTextTableKeepsCellsAndLinksToTheGridAboveItsCaption() async throws {
+    let w = Workspace(files: Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+    w.reader.bilingual = true
+    let rows = (1...12).map { i in
+        Paragraph(original: "Sample \(i) — Area — 10 — 15 — Training — Notes",
+                  translation: "示例 \(i) — 面积 — 10 — 15 — 训练 — 说明", role: .tableRow)
+    }
+    let prose = Paragraph(original: String(repeating: "See Table 2. ", count: 60), role: .body)
+    w.reader.pages = [[prose], [
+        Paragraph(original: "A Data", translation: "A 数据", role: .heading),
+        Paragraph(original: "Grid", role: .table, box: CGRect(x: 10, y: 30, width: 440, height: 280)),
+        Paragraph(original: "Table 2: Examples.", role: .caption)
+    ] + rows + [prose]]
+    let article = ArticleView(paper: .example, workspace: w, reader: w.reader)
+    let coord = article.makeCoordinator()
+    let web = article.makeReader(coordinator: coord)
+    web.setFrameSize(NSSize(width: 460, height: 540))
+    defer { ArticleView.dismantleNSView(web, coordinator: coord) }
+    for _ in 0..<150 where !coord.ready { try await Task.sleep(for: .milliseconds(20)) }
+    let result = try await web.evaluateJavaScript("""
+        jump(1,0)
+        const headingPage=visiblePage()
+        jump(0,-1)
+        document.querySelector('.body a').click()
+        const grid=document.querySelector('.rowset')
+        const row=grid.lastElementChild.querySelector('.zh')
+        const x=row.firstChild.getBoundingClientRect().x
+        grid.scrollLeft=120
+        const tableTop=document.querySelector('.media.table').getBoundingClientRect().top
+        ;[headingPage===1,tableTop>0 && tableTop<90,grid.scrollLeft>0,Math.abs(x-row.firstChild.getBoundingClientRect().x)<1,
+          row.childElementCount===6,row.textContent==='示例 12 — 面积 — 10 — 15 — 训练 — 说明']
+        """)
+    #expect(result as? [Bool] == [true,true,true,true,true,true])
+}
