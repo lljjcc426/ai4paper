@@ -132,6 +132,52 @@ import SwiftUI
     #expect(drags as? [String] == [aligned, "x_{i}", "α"])
 }
 
+@MainActor @Test func transcriptKeepsLastAnswerInViewWhileItGrowsAndReflows() async throws {
+    let store = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    let w = Workspace(files: store)
+    let paragraph = String(repeating: "A long explanation with several lines of text. ", count: 38)
+    w.chat.messages = (1...5).flatMap { [Message(text: "Question \($0)"), Message(text: paragraph, model: "Test")] }
+
+    let host = NSHostingView(rootView: Transcript().environment(w))
+    host.sizingOptions = []
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 374, height: 624),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    window.ignoresMouseEvents = true
+    window.alphaValue = 0
+    window.orderBack(nil)
+    defer { window.orderOut(nil) }
+
+    func answer(in view: NSView) -> WKWebView? {
+        if let web = view as? WKWebView { return web }
+        for child in view.subviews {
+            if let web = answer(in: child) { return web }
+        }
+        return nil
+    }
+    func waitForAnswer(widerThan width: CGFloat, shorterThan previousHeight: CGFloat = .infinity) async throws -> CGFloat {
+        for _ in 0..<150 {
+            if let web = answer(in: host), let scroll = web.enclosingScrollView, let document = scroll.documentView,
+               web.frame.width > width, web.frame.height > scroll.bounds.height, web.frame.height < previousHeight {
+                let end = web.convert(web.bounds, to: document).maxY
+                let gap = scroll.documentVisibleRect.maxY - end
+                if (0...40).contains(gap), abs(document.bounds.maxY - scroll.documentVisibleRect.maxY) < 2 {
+                    return web.frame.height
+                }
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw ReadingError("The last answer did not reflow into view at the bottom of the transcript")
+    }
+    host.layoutSubtreeIfNeeded()
+    w.chat.messages.append(Message(text: "Next question"))
+    try await Task.sleep(for: .milliseconds(40))
+    w.chat.messages.append(Message(text: "$x$ " + paragraph, model: "Test"))
+    let narrowHeight = try await waitForAnswer(widerThan: 300)
+    window.setContentSize(NSSize(width: 520, height: 252))
+    _ = try await waitForAnswer(widerThan: 450, shorterThan: narrowHeight)
+}
+
 @MainActor @Test func chatRendersMixedMarkdownAndMathInANarrowColumn() async throws {
     let source = #"""
     **权重：**公式 \(\alpha\) 与 $x_i$，保留 `$literal$`。**随机梯度下降（SGD）**用于训练。

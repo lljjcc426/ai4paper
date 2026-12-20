@@ -16,13 +16,27 @@ import WebKit
 
 struct AnswerBody: View {
     let text: String
+    var deferOffscreen = false
+    @LocalState private var nearby = false
     @LocalState private var height: CGFloat = 24
     @LocalState private var failed = false
 
     var body: some View {
         if !failed && (text.contains(#"\("#) || text.contains(#"\["#) || text.contains("$") || text.contains("```") || text.contains(#/(?m)^\s*\|?\s*:?-{2,}:?\s*\|\s*:?-{2,}/#)) {
-            AnswerView(text: text, height: $height, failed: $failed)
-                .frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+            // Retain measured heights in long transcripts, but only keep WebKit
+            // documents for the visible answers and one screen on either side.
+            VStack(spacing: 0) {
+                if !deferOffscreen || nearby {
+                    AnswerView(text: text, height: $height, failed: $failed)
+                        .frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Color.clear.frame(height: height)
+                }
+            }
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+                return viewport.maxY >= -viewport.height && viewport.minY <= proxy.size.height + viewport.height
+            } action: { nearby = $0 }
         } else {
             let formatted = text.replacingOccurrences(of: #"(?m)^#{1,5} (.+)$"#, with: "**$1**", options: .regularExpression)
             let markdown = try? AttributedString(markdown: formatted, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))

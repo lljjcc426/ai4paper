@@ -199,16 +199,11 @@ struct Transcript: View {
 
     var body: some View {
         ScrollView {
-            // Measure each turn together. Estimating the question and its much taller
-            // web answer as equal-height rows leaves phantom space after a resize.
-            let messages = w.chat.messages
-            LazyVStack(alignment: .leading, spacing: 22) {
-                ForEach(0..<((messages.count + 1) / 2), id: \.self) { turn in
-                    VStack(alignment: .leading, spacing: 22) {
-                        ForEach(messages[(turn * 2)...].prefix(2)) { message in
-                            messageView(message)
-                        }
-                    }
+            // Keep the live tail in layout. Lazy row estimates can move it out of
+            // view while WebKit is measuring earlier answers and the scroll is pinned.
+            VStack(alignment: .leading, spacing: 22) {
+                ForEach(w.chat.messages) { message in
+                    messageView(message)
                 }
                 if let pending = w.reply {
                     LiveResponse(pending: pending)
@@ -229,8 +224,14 @@ struct Transcript: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(follow ? .bottom : nil, for: .sizeChanges)
         .onChange(of: w.chat.messages.last?.id) {
-            if w.chat.messages.last?.isAnswer == false { follow = true }
+            if w.chat.messages.last?.isAnswer == false {
+                follow = true
+                position.scrollTo(edge: .bottom)
+            }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _, _ in
             if follow { position.scrollTo(edge: .bottom) }
         }
         .onScrollPhaseChange { _, phase, context in
@@ -240,12 +241,11 @@ struct Transcript: View {
                 follow = geometry.visibleRect.maxY >= geometry.contentSize.height - 3
             }
         }
-        // Formula and table web views report their height after streaming.
-        // Follow layout changes, not every text delta, and respect manual scroll.
+        // Wheel and scrollbar moves can arrive without a phase change on macOS.
+        // Never issue another scroll from the geometry callback.
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
-            if new.contentSize.height != old.contentSize.height || new.containerSize != old.containerSize {
-                if follow { position.scrollTo(edge: .bottom) }
-            } else if new.visibleRect.minY != old.visibleRect.minY {
+            if new.contentSize == old.contentSize, new.containerSize == old.containerSize,
+               new.visibleRect.minY != old.visibleRect.minY {
                 follow = new.visibleRect.maxY >= new.contentSize.height - 3
             }
         }
@@ -353,7 +353,7 @@ struct AssistantMessage: View {
                     Text("处理过程 · \(activity.seconds) 秒")
                 }.font(.system(size: 12)).foregroundStyle(.secondary)
             }
-            AnswerBody(text: text)
+            AnswerBody(text: text, deferOffscreen: true)
             let links = PageCitation.parse(text)
             if !sources.isEmpty && !links.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
