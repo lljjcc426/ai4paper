@@ -91,14 +91,11 @@ struct PaperText: Codable {
         let scope = papers.enumerated().filter { paper == nil || $0.offset + 1 == paper }
         if scope.isEmpty { return "请核对本轮附件编号。" }
         if scope.count == 1, let (i, item) = scope.first, let section = item.section(query, paper: i+1) { return section }
-        let keys = Prompt.equationKeys(query)
-        if !keys.isEmpty {
-            let found = scope.compactMap { i, item -> String? in
-                let text = Prompt.equations(item.pages, keys: keys, focus: [], budget: 1000)
-                return text.isEmpty ? nil : "附件 \(i+1) " + text
-            }
-            if !found.isEmpty { return found.joined(separator: "\n") }
+        let found = scope.compactMap { i, item -> String? in
+            let text = Prompt.focusedEvidence(item.pages, query: query, focus: [], budget: 1600)
+            return text.isEmpty ? nil : "附件 \(i+1) " + text
         }
+        if !found.isEmpty { return found.joined(separator: "\n") }
         var entries = [Evidence.Passage]()
         var locations = [(page: String, prefix: String)]()
         for (i, paper) in scope {
@@ -248,7 +245,7 @@ struct ResearchTools: Codable {
         let query = ["type": "string"]
         let strings: JSONObject = ["type": "array", "items": query]
         if !papers.isEmpty {
-            result.append(ResearchTool("search_paper", "Search attached PDFs by keyword, equation (e.g. Eq. 3) or section heading. Set paper to its 1-based number to restrict results.",
+            result.append(ResearchTool("search_paper", "Search attached PDFs by keyword, equation (e.g. Eq. 3), table number or section heading. Set paper to its 1-based number to restrict results.",
                                        ["query": query, "paper": number], required: ["query"]))
             result.append(ResearchTool("read_paper_page", "Read the text and available formulas on a PDF page. Attachment and page numbers start at 1. Use offset to continue a long page.",
                                        ["paper": number, "page": number, "offset": ["type": "integer", "minimum": 0]], required: ["paper", "page"]))

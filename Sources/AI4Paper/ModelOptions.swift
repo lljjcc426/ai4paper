@@ -78,14 +78,14 @@ enum WebPolicy: Equatable {
         } else { self = fastest ? .quick : .automatic }
     }
 
-    var enabled: Bool { self == .automatic || self == .required }
+    var enabled: Bool { self != .offline }
 
     var guidance: String {
         switch self {
         case .required: "用户要求联网，本轮须实际检索外部来源，指出查证结果并附原始链接。"
         case .automatic: "可自主联网。需要新信息、外部证据或有疑问时优先查证，检索词只包含必要的公开信息。"
         case .offline: "本轮只用本地资料。"
-        case .quick: ""
+        case .quick: "可根据问题需要联网查证。检索词只包含必要的公开信息。"
         }
     }
 }

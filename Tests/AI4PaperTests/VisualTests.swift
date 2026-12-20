@@ -204,7 +204,9 @@ import SwiftUI
     let w = Workspace(files: store)
     let r = w.reader
     r.bilingual = true
-    r.pages = [[Paragraph(original: "Our results do not transfer.", translation: "结果不能直接迁移。", role: .body)]]
+    r.pages = [[Paragraph(original: "Our results do not transfer.", translation: "结果不能直接迁移。", role: .body),
+                Paragraph(original: "Learning strategy", translation: "学习策略", role: .heading),
+                Paragraph(original: "A diagram", role: .figure, box: CGRect(x: 10, y: 30, width: 150, height: 86))]]
     let article = ArticleView(paper: .example, workspace: w, reader: r)
     let coord = article.makeCoordinator()
     let web = article.makeReader(coordinator: coord)
@@ -213,17 +215,37 @@ import SwiftUI
     for _ in 0..<150 where !coord.ready { try await Task.sleep(for: .milliseconds(20)) }
     _ = try await web.evaluateJavaScript("""
         const line=document.querySelector('.zh')
-        line.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}))
+        const hover=node=>node.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}))
+        const title=document.querySelector('.heading .source')
+        const picture=document.querySelector('.plate')
+        for(const node of [title,document.querySelector('.heading .zh'),line,title,picture,line])hover(node)
         """)
     for _ in 0..<100 where r.target == nil { try await Task.sleep(for: .milliseconds(10)) }
     #expect(r.target?.quote.text == "结果不能直接迁移。")
     #expect(r.target?.translation == "Our results do not transfer.")
     #expect(w.chat.quotes.isEmpty && w.selection == nil)
+    #expect(r.target?.outlines.count == 1)
+    _ = try await web.evaluateJavaScript("hover(title); void 0")
+    #expect(r.target?.prefersAbove == true)
+    _ = try await web.evaluateJavaScript("hover(article); hover(picture); void 0")
+    try await Task.sleep(for: .milliseconds(45))
+    #expect(r.target?.isImage == true)
+    #expect(r.target?.quote.imageBox == r.pages[0][2].box)
+    _ = try await web.evaluateJavaScript("hover(article); void 0")
+    try await Task.sleep(for: .milliseconds(45))
+    #expect(r.target == nil)
     _ = try await web.evaluateJavaScript("""
+        hover(line)
+        line.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))
         const fragment=document.createRange()
         fragment.setStart(line.firstChild,2)
         fragment.setEnd(line.firstChild,8)
         getSelection().addRange(fragment)
+        """)
+    #expect(r.target == nil)
+    _ = try await web.evaluateJavaScript("""
+        line.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}))
+        hover(title)
         """)
     for _ in 0..<100 where r.target?.manual != true { try await Task.sleep(for: .milliseconds(10)) }
     let selection = try #require(r.target)

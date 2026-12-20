@@ -598,7 +598,7 @@ final class Workspace {
                     let history = Prompt.history(messages.dropLast(), query: query, attachments: papers.map(\.ref.id))
                     let tools = ResearchTools(papers: papers, records: records, history: history.originals, online: online, endpoint: endpoint,
                                               literatureProxyPort: proxyPort, required: policy == .required,
-                                              planning: papers.count > 1 || !fastest && !history.omitted.isEmpty || query.contains("任务清单"))
+                                              planning: !papers.isEmpty || !history.omitted.isEmpty || query.contains("任务清单"))
                     var refs = records.enumerated().compactMap { i, item in
                         item.explicit ? "用户指定的会话 \(i + 1)《\(item.label)》，可用 read_chat 读取。" : nil
                     }

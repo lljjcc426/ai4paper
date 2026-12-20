@@ -13,9 +13,9 @@ main{margin:auto;max-width:calc(var(--width) + 190px);min-height:100vh;border-in
 article{width:min(calc(100% - 76px),var(--width));margin:auto}
 @media(max-width:875px){main{border:none}}
 @media(max-width:525px){article{width:calc(100% - 46px)}}
-.block{position:relative;overflow-wrap:anywhere;margin:0 0 1.25em}
+.block{position:relative;overflow-wrap:anywhere;margin:0 0 max(24px,1.25em)}
 .title{font-family:Georgia,'Times New Roman','PingFang SC',serif;font-size:1.5em;font-weight:400;line-height:1.39;letter-spacing:.01em;margin-bottom:1.05em}
-.heading,.subheading{font-weight:700;margin-top:1.65em;margin-bottom:1em;line-height:1.4}
+.heading,.subheading{font-weight:700;margin-top:1.65em;margin-bottom:max(24px,1em);line-height:1.4}
 .heading{font-size:1.18em}
 .caption{font-size:.9em;line-height:1.48;margin-bottom:1.45em}
 .reference{font-size:.85em;line-height:1.45;margin:0 0 1em;padding-left:1.85em}
@@ -75,8 +75,6 @@ button:hover{color:var(--link);background:color-mix(in srgb,var(--link) 7%,var(-
     border:1px solid var(--edge);border-radius:20px;padding:7px 16px;color:var(--link);z-index:2}
 a:hover{text-decoration:underline}
 ::selection{background:#aba4ff75}
-::highlight(passage-hover){background:#5188ff26}
-.plate.hovered,.typeset.hovered{outline:2px solid #6494ff88;outline-offset:3px;border-radius:5px}
 .empty{margin:2em 0;font:14px -apple-system;color:var(--note)}
 dialog{padding:14px;max-width:95vw;border:none;background:var(--page);border-radius:9px;cursor:zoom-out}
 dialog::backdrop{background:#1119}
@@ -836,51 +834,59 @@ function rectangle(el){
   const r=el.getBoundingClientRect()
   return [r.x,r.y,r.width,r.height]
 }
-let hovered,hoverTimer
-function clearHover(){
-  clearTimeout(hoverTimer)
-  CSS.highlights?.delete('passage-hover')
-  hovered?.classList.remove('hovered')
-  hovered=null
-}
+// Publish only changes of target. One native overlay owns both the tint
+// and the toolbar, so WebKit never has to repaint stale highlight ranges.
+let hovered=null,selecting=false
+function clearHover(){hovered=null}
 function away(){
-  clearTimeout(hoverTimer)
-  if(hovered)send('leave')
+  if(!hovered)return
+  clearHover()
+  send('leave')
 }
 article.addEventListener('mousemove',e=>{
   if(e.buttons||!getSelection().isCollapsed||popup.open)return
+  selecting=false
   const node=e.target.closest('.source,.zh,.names,.plate,.typeset')
   if(!node||e.target.closest('button,.switcher'))return away()
-  if(node===hovered){clearTimeout(hoverTimer);return}
-  clearTimeout(hoverTimer)
-  hoverTimer=setTimeout(()=>{
-    if(!getSelection().isCollapsed)return
-    clearHover()
-    hovered=node
-    const block=node.closest('.block,.media')
-    if(block.matches('.media'))node.classList.add('hovered')
-    else if(CSS.highlights){
-      const range=document.createRange()
-      range.selectNodeContents(node)
-      CSS.highlights.set('passage-hover',new Highlight(range))
-    }
-    send('hover',{...pos(block),translated:node.classList.contains('zh'),rect:rectangle(node)})
-  },180)
+  if(node===hovered)return
+  hovered=node
+  const block=node.closest('.block,.media')
+  // Keep the controls out of the space between languages and off image labels.
+  const above=block.matches('.media') || (node.matches('.source') && block.classList.contains('paired') && document.body.classList.contains('parallel'))
+  send('hover',{...pos(block),above,translated:node.matches('.zh'),rect:rectangle(node)})
 })
 article.addEventListener('mouseleave',away)
-document.addEventListener('mousedown',()=>{clearHover();send('hide')},true)
+function hideTools(){clearHover();send('hide')}
+document.addEventListener('mousedown',event=>{
+  selecting=event.button===0
+  hideTools()
+},true)
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'){getSelection().removeAllRanges();clearHover();send('hide')}
+  if(e.key==='Escape'){getSelection().removeAllRanges();hideTools()}
 })
-window.addEventListener('scroll',()=>{clearHover();send('hide')},{passive:true})
-document.addEventListener('selectionchange',()=>{
+window.addEventListener('scroll',()=>{
+  if(hovered||!getSelection().isCollapsed)hideTools()
+},{passive:true,capture:true})
+window.addEventListener('resize',hideTools)
+window.addEventListener('blur',()=>{selecting=false;hideTools()})
+function publishSelection(){
+  if(selecting)return
   const passage=passageSelection()
   if(mathHit && !mathHit.matches(':active') && passage?.text!==mathHit.passage.text)clearMathHit()
-  clearHover()
   if(passage){
+    clearHover()
     const range=getSelection().getRangeAt(0)
-    send('selection',{...passage,rect:rectangle(range),spans:selectionSpans(range)})
+    const rect=rectangle(range)
+    const start=range.startContainer.parentElement?.closest('.source,.zh,.names,.typeset')
+    const above=start && rect[1]-start.getBoundingClientRect().top<12
+    send('selection',{...passage,above:!!above,rect,spans:selectionSpans(range)})
   }else send('clear')
+}
+document.addEventListener('selectionchange',publishSelection)
+window.addEventListener('mouseup',()=>{
+  if(!selecting)return
+  selecting=false
+  publishSelection()
 })
 document.addEventListener('dragstart',event=>{
   const grab=event.target.closest?.('.grab')
@@ -899,6 +905,7 @@ document.addEventListener('dragstart',event=>{
 // A cancelled drag leaves the text selected. Keep the selection draggable until
 // the user changes it, even if the first drop missed the destination.
 document.addEventListener('dragend',()=>{
+  selecting=false
   if(mathHit)positionMathHit()
   send('dragend')
 })

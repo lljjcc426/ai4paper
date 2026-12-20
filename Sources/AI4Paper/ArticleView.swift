@@ -111,7 +111,7 @@ struct ArticleView: NSViewRepresentable {
                   let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
             if action == "dragend" { w.articleDrag = nil; return }
             if action == "leave" { reader.leavePassage(); return }
-            if action == "hide" { if !reader.toolsPinned { reader.target = nil }; return }
+            if action == "hide" { if !reader.toolsPinned && reader.target != nil { reader.target = nil }; return }
             if action == "clear" {
                 if reader.toolsPinned { return }
                 if reader.target?.manual == true { reader.target = nil }
@@ -138,8 +138,8 @@ struct ArticleView: NSViewRepresentable {
             switch action {
             case "selection", "drag", "hover":
                 let hover = action == "hover"
-                if reader.toolsPinned || hover && reader.overTools { return }
-                reader.hoverTask?.cancel()
+                if reader.toolsPinned { return }
+                reader.enterPassage()
                 quote.paragraph = i
                 quote.translated = body["translated"] as? Bool
                 if !hover {
@@ -154,9 +154,10 @@ struct ArticleView: NSViewRepresentable {
                 }
                 let anchor = CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
                 let translation = quote.translated == true ? block.original : block.translation
-                reader.target = ReadingTarget(quote: quote, anchor: anchor, manual: !hover, ranges: spans,
+                reader.target = ReadingTarget(quote: quote, anchor: anchor, manual: !hover, ranges: spans, outlines: hover ? [anchor] : [],
                                               translation: hover ? translation : nil,
-                                              visualRole: hover && block.isVisual ? block.role : nil)
+                                              visualRole: hover && block.isVisual ? block.role : nil,
+                                              prefersAbove: body["above"] as? Bool == true)
             case "image":
                 let store = w.files, picture = quote
                 Task { [weak web] in

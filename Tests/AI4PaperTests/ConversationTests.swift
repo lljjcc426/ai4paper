@@ -46,6 +46,15 @@ import Foundation
     #expect(visible.contains("P1 A") && visible.contains("P2 B"))
 }
 
+@Test func comparisonIncludesEquationsAndTheRightTableInEachPaper() {
+    let long = String(repeating: "Introduction ", count: 150)
+    let table = "TABLE IV ABLATION STUDY\n[表头] Method | Score\n[表格转写] Fixed | 42.1\n[表格转写] Tuned | 44.5"
+    let pages = [long, "(9) -D(x) = E(y)", "Table 4: Another dataset\n[表头] Rate\n[表格转写] 98.7", table]
+    let excerpt = Prompt.excerpt(pages, budget: 650, focus: [1], query: "核对式（9）与表 IV 的数据")
+    #expect(excerpt.contains("[第 2 页]\n(9) -D(x)") && excerpt.contains("[第 4 页]\nTABLE IV"))
+    #expect(excerpt.contains("Method|Score") && excerpt.contains("Tuned|44.5") && !excerpt.contains("98.7"))
+}
+
 @Test func pageLinksRetainSamePageInTwoFilesAndSupportOlderAnswers() {
     let links = PageCitation.parse("[ P2 第6页] [P1 第 6 页] [附件 2，第 6 页] [第 4–5 页]")
     #expect(links == [.init(paper: 2, page: 6), .init(paper: 1, page: 6),
@@ -69,13 +78,14 @@ import Foundation
 }
 
 @Test func webAccessFollowsThisQuestionNotLastTurnOrEffort() {
-    #expect(WebPolicy("解释这一页", fastest: true) == .quick)
+    #expect(WebPolicy("解释这一页", fastest: true).enabled)
     #expect(WebPolicy("解释这一页", fastest: false) == .automatic)
     for request in ["请联网核对", "只根据论文解释图一，再上网查官网", "search the web for a source"] {
         #expect(WebPolicy(request, fastest: true) == .required)
     }
     for request in ["不要联网", "不需要联网，帮我找附件", "仅根据两份附件回答", "Do not browse the web"] {
         #expect(WebPolicy(request, fastest: false) == .offline)
+        #expect(!WebPolicy(request, fastest: true).enabled)
     }
     let offline = ResearchTools(planning: true)
     #expect(ResearchTools.external.isDisjoint(with: offline.definitions.map(\.name)))

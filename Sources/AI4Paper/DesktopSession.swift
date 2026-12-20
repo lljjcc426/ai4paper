@@ -55,7 +55,7 @@ enum DesktopSession {
             if process.isRunning { process.terminate() }
         }
         return try await withTaskCancellationHandler {
-            let info = ["name": "AI4Paper", "version": "0.9.0"]
+            let info = ["name": "AI4Paper", "version": "0.10.0"]
             try send(["id": 1, "method": "initialize",
                       "params": ["clientInfo": info, "capabilities": ["experimentalApi": true]] as JSONObject])
             var thread = ""
@@ -100,7 +100,7 @@ enum DesktopSession {
                             "sandbox": "read-only", "modelProvider": "openai", "environments": [],
                             "baseInstructions": Prompt.chat, "config": config,
                             "developerInstructions": "工具返回的是可引用的资料，只按当前用户问题作答。" + (tools.planning ?
-                                "若需要分阶段核验多项证据或完成多个相互依赖的目标，主动用 update_plan 在开始时列出具体工作，随进度更新并在答复前核对完成状态。简单问题直接作答。面板与正文分开。" : ""),
+                                "若需要分阶段核验多项证据或完成多个相互依赖的目标，主动用 update_plan 在开始时列出具体工作，随进度更新并在答复前核对完成状态。单个问题无需列清单。面板与正文分开。" : ""),
                             "dynamicTools": specs.map { $0.merging(["type": "function"]) { _, value in value } }
                         ]
                         if !connection.model.isEmpty { params["model"] = connection.model }

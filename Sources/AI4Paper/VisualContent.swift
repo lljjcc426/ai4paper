@@ -56,15 +56,15 @@ struct VisualBatch {
     }
 
     // Anchor labels to actual OCR boxes. The language model never invents coordinates.
-    static func recognize(_ image: Data) throws -> [Line] {
+    static func recognize(_ image: Data, labelsOnly: Bool = true) throws -> [Line] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US"]
+        request.recognitionLanguages = labelsOnly ? ["en-US"] : ["zh-Hans", "en-US"]
         request.usesLanguageCorrection = false
         request.minimumTextHeight = 0.003
         try VNImageRequestHandler(data: image).perform([request])
         return (request.results ?? []).compactMap { observation in
-            guard let text = observation.topCandidates(1).first?.string, text.contains(#/[a-zA-Z]/#) else { return nil }
+            guard let text = observation.topCandidates(1).first?.string, !labelsOnly || text.contains(#/[a-zA-Z]/#) else { return nil }
             let r = observation.boundingBox
             let edge = CGSize(width: observation.topRight.x - observation.topLeft.x,
                               height: observation.topLeft.y - observation.topRight.y)

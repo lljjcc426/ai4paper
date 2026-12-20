@@ -125,7 +125,7 @@ struct ModelPanel: View {
                         field("Crossref 本机 HTTP 代理端口 · 可选") {
                             TextField("留空跟随系统，仅用于文献检索", text: $proxyPort)
                         }
-                        Text("模型按需联网，最低档优先快速回答。明确要求联网会检索，要求离线会关闭。搜索服务会收到查询词。")
+                        Text("各档位均可按需查证。明确要求联网会检索，要求离线会关闭联网工具。搜索服务会收到查询词。")
                             .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                     } else if connection.provider == .chatGPT {
                         Text("使用 ChatGPT 订阅").font(.system(size: 17, weight: .semibold))

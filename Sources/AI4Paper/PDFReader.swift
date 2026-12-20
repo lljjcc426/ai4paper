@@ -21,17 +21,22 @@ final class ReaderState {
     var target: ReadingTarget?
     @ObservationIgnored var overTools = false
     @ObservationIgnored var toolsPinned = false
-    @ObservationIgnored var hoverTask: Task<Void, Never>?
+    @ObservationIgnored private var hoverTask: Task<Void, Never>?
 
     func leavePassage() {
-        hoverTask?.cancel()
+        guard target?.manual == false, !toolsPinned, !overTools, hoverTask == nil else { return }
+        // Let the native toolbar receive its enter event when leaving WebKit.
         hoverTask = Task {
-            try? await Task.sleep(for: .milliseconds(180))
-            if !Task.isCancelled && !overTools && !toolsPinned && target?.manual == false {
-                target = nil
-                _ = try? await article?.evaluateJavaScript("clearHover()")
-            }
+            try? await Task.sleep(for: .milliseconds(24))
+            guard !Task.isCancelled else { return }
+            hoverTask = nil
+            if !overTools && !toolsPinned && target?.manual == false { target = nil }
         }
+    }
+
+    func enterPassage() {
+        hoverTask?.cancel()
+        hoverTask = nil
     }
     var leading = 1.4
     var columnWidth = 684.0
@@ -160,7 +165,9 @@ final class PaperPDFView: PDFView, NSDraggingSource {
         }
         var quote = Quote(paperID: paper.id, title: paper.title, page: index + 1, endPage: index + 1, text: "")
         let boxes: [CGRect]
+        var role: Paragraph.Role?
         if let picture = pictures.first(where: { $0.box?.contains(local) == true }), let box = picture.box {
+            role = picture.role
             quote.text = picture.visual?.latex ?? picture.original
             quote.equation = picture.visual?.latex
             quote.equationNumber = picture.equationNumber
@@ -171,15 +178,9 @@ final class PaperPDFView: PDFView, NSDraggingSource {
             boxes = passage.boxes.map { topRect($0, on: page) }
         } else { reader.leavePassage(); return }
         let rect = boxes.reduce(CGRect.null) { $0.union($1) }
-        reader.hoverTask?.cancel()
-        if reader.target?.anchor == rect { return }
-        let target = ReadingTarget(quote: quote, anchor: rect, outlines: boxes)
-        reader.hoverTask = Task {
-            try? await Task.sleep(for: .milliseconds(170))
-            if !Task.isCancelled && !reader.overTools && !reader.toolsPinned && reader.target?.manual != true {
-                reader.target = target
-            }
-        }
+        reader.enterPassage()
+        if reader.target?.anchor == rect || reader.overTools { return }
+        reader.target = ReadingTarget(quote: quote, anchor: rect, outlines: boxes, visualRole: role)
     }
 
     override func layout() {
@@ -211,7 +212,7 @@ final class PaperPDFView: PDFView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 
     override func mouseDown(with event: NSEvent) {
-        workspace?.reader.hoverTask?.cancel()
+        workspace?.reader.enterPassage()
         workspace?.reader.target = nil
         let point = convert(event.locationInWindow, from: nil)
         if event.clickCount == 1, !event.modifierFlags.contains(.shift),
@@ -233,7 +234,16 @@ final class PaperPDFView: PDFView, NSDraggingSource {
             let preview = NSImage(data: label.dataWithPDF(inside: label.bounds))
             item.setDraggingFrame(NSRect(origin: point, size: label.frame.size), contents: preview)
             beginDraggingSession(with: [item], event: event, source: self)
-        } else { super.mouseDown(with: event) }
+        } else {
+            super.mouseDown(with: event)
+            finishedSelection?()
+        }
+    }
+
+    var finishedSelection: (() -> Void)?
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        finishedSelection?()
     }
 }
 
@@ -292,6 +302,9 @@ struct PDFSurface: NSViewRepresentable {
         var rendered: [PaperHighlight] = []
         init(owner: PDFSurface) { self.owner = owner }
         func observe(_ view: PaperPDFView) {
+            view.finishedSelection = { [weak self, weak view] in
+                self?.selectionChanged(Notification(name: .PDFViewSelectionChanged, object: view))
+            }
             if let clip = view.documentView?.enclosingScrollView?.contentView {
                 clip.postsBoundsChangedNotifications = true
                 NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
@@ -300,7 +313,7 @@ struct PDFSurface: NSViewRepresentable {
             NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: .PDFViewSelectionChanged, object: view)
         }
         @objc func scrolled() {
-            owner.reader.hoverTask?.cancel()
+            owner.reader.enterPassage()
             if !owner.reader.toolsPinned { owner.reader.target = nil }
         }
         @objc func pageChanged(_ note: Notification) {
@@ -315,6 +328,7 @@ struct PDFSurface: NSViewRepresentable {
         @objc func selectionChanged(_ note: Notification) {
             let w = owner.workspace
             guard owner.reader === w.reader, let view = note.object as? PaperPDFView, view === owner.reader.view else { return }
+            guard NSEvent.pressedMouseButtons == 0 else { return }
             guard let document = view.document,
                   let selection = view.currentSelection, let text = selection.string?.trimmed, !text.isEmpty,
                   let first = selection.pages.first, let last = selection.pages.last else {

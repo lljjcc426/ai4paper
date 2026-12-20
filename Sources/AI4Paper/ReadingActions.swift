@@ -51,6 +51,8 @@ struct ReadingTarget {
     var outlines: [CGRect] = []
     var translation: String?
     var visualRole: Paragraph.Role?
+    var prefersAbove = false
+    var isImage: Bool { !manual && quote.imageBox != nil && visualRole != .formula && quote.equation == nil }
 }
 
 struct ReadingActions: View {
@@ -58,7 +60,8 @@ struct ReadingActions: View {
     let reader: ReaderState
     @LocalState private var panel: String?
     @LocalState private var copied = false
-    @LocalState private var size = CGSize(width: 312, height: 40)
+    @LocalState private var preview: Quote?
+    @LocalState private var width: CGFloat = 300
     @AppStorage("recentBackgroundColor") private var recent = 0xFFF89C
 
     var body: some View {
@@ -66,25 +69,32 @@ struct ReadingActions: View {
             if let target = reader.target, !reader.clipping {
                 let r = target.anchor
                 let minY: CGFloat = reader.bilingual ? 52 : 8
-                let top = r.maxY + 5 + size.height < area.size.height ? r.maxY + 5 :
-                    r.minY > minY + size.height + 5 ? r.minY - size.height - 5 : area.size.height - size.height - 9
-                let x = max(size.width / 2 + 7, min(area.size.width - size.width / 2 - 7, r.midX))
+                let height: CGFloat = target.isImage ? 36 : target.manual ? 26 : 24
+                let fitsAbove = r.minY >= minY + height
+                let fitsBelow = r.maxY + height <= area.size.height
+                let above = fitsAbove && (target.prefersAbove || !fitsBelow)
+                let top = above ? r.minY - height : fitsBelow ? r.maxY : area.size.height - height - 9
+                let x = max(width / 2 + 7, min(area.size.width - width / 2 - 7, r.midX))
                 if !target.manual {
                     Path { path in
                         for box in target.outlines {
-                            path.addRoundedRect(in: box, cornerSize: CGSize(width: 3, height: 3))
+                            path.addRoundedRect(in: box, cornerSize: CGSize(width: 5, height: 5))
                         }
                     }.fill(Color.inkBlue.opacity(0.13)).allowsHitTesting(false)
                 }
-                tools(target)
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-                    .position(x: x, y: max(minY, top) + size.height / 2)
-                    .transition(.opacity)
+                tools(target, height: height)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                    .position(x: x, y: max(minY, top) + height / 2)
+                    .transition(.identity)
             }
         }
         .clipped()
+        .sheet(item: $preview) { quote in FigurePreview(quote: quote) }
         .onHover { inside in
             if !inside { reader.leavePassage() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if !reader.toolsPinned && reader.target?.manual == false { reader.target = nil }
         }
         .onChange(of: reader.target?.quote.id) {
             copied = false
@@ -93,40 +103,43 @@ struct ReadingActions: View {
         }
     }
 
-    private func tools(_ target: ReadingTarget) -> some View {
+    private func tools(_ target: ReadingTarget, height: CGFloat) -> some View {
         let q = target.quote
         let formula = target.visualRole == .formula
-        let picture = q.imageBox != nil && !target.manual && !formula
         return HStack(spacing: 1) {
-            Image(systemName: "circle.grid.2x2.fill").foregroundStyle(.tertiary).frame(width: 16, height: 25)
-                .contentShape(Rectangle()).onDrag { w.dragProvider(for: q) }.help("拖动到对话 · " + q.location)
-            action(picture ? "读图" : "解释", picture ? "photo" : "text.book.closed") { panel = "解释" }
-            if target.visualRole != nil, let index = q.paragraph, let paper = w.opened, !paper.isExample {
-                action(formula ? "排版" : target.visualRole == .table ? "译表" : "译图", formula ? "function" : "translate") {
-                    dismiss()
-                    w.translate(paper: paper, only: .init(page: q.page - 1, block: index))
-                }
-                .disabled(w.translating != nil)
-                .help("将这一区域发送给当前模型，更新论文中的" + (formula ? "公式排版" : "图表译文"))
-            } else {
-                action(picture ? "译图" : "翻译", "translate") { panel = "翻译" }
-            }
-            action(copied ? "已复制" : "复制", copied ? "checkmark" : "doc.on.doc") {
-                do {
-                    let board = NSPasteboard.general
-                    if picture {
+            if target.isImage {
+                action("提取文字", "text.viewfinder") { panel = "提取文字" }
+                action("查看", "plus.magnifyingglass") { preview = q; dismiss() }
+                action(copied ? "已复制" : "复制", copied ? "checkmark" : "doc.on.doc") {
+                    do {
                         let data = try w.files.image(for: q)
-                        board.clearContents()
-                        board.setData(data, forType: .png)
-                    } else {
-                        board.clearContents()
-                        board.setString(q.text, forType: .string)
-                    }
-                    copied = true
-                } catch { w.error = error.localizedDescription }
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setData(data, forType: .png)
+                    } catch { w.error = error.localizedDescription }
+                }.help("复制原图")
+                action("问问 AI", "ellipsis.bubble") { w.addQuote(q); dismiss() }
+                    .help("将原图引用到对话")
+            } else {
+                if target.manual {
+                    Image(systemName: "circle.grid.2x2.fill").foregroundStyle(.tertiary).frame(width: 16, height: 25)
+                        .contentShape(Rectangle()).onDrag { w.dragProvider(for: q) }.help("拖动到对话 · " + q.location)
+                }
+                action("解释", "text.book.closed") { panel = "解释" }
+                if formula, let index = q.paragraph, let paper = w.opened, !paper.isExample {
+                    action("排版", "function") {
+                        dismiss()
+                        w.translate(paper: paper, only: .init(page: q.page - 1, block: index))
+                    }.disabled(w.translating != nil)
+                } else {
+                    action("翻译", "translate") { panel = "翻译" }
+                }
+                action(copied ? "已复制" : "复制", copied ? "checkmark" : "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(q.text, forType: .string)
+                }
+                action("提问", "ellipsis.bubble") { w.addQuote(q); dismiss() }
+                    .help("引用到对话  ⌘J")
             }
-            action("提问", "bubble.left") { w.addQuote(q); dismiss() }
-                .foregroundStyle(Color.inkBlue).help("引用到对话  ⌘J")
             if !target.ranges.isEmpty {
                 Divider().frame(height: 15).padding(.horizontal, 3)
                 Button { paint(target, recent) } label: {
@@ -137,33 +150,40 @@ struct ReadingActions: View {
                     Image(systemName: "chevron.down").frame(width: 17, height: 22)
                 }.buttonStyle(HoverButton(radius: 5)).help("背景颜色").accessibilityLabel("选择背景颜色")
             }
-            Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 19, height: 22)
-            }.buttonStyle(HoverButton(radius: 5)).accessibilityLabel("取消选择")
+            if target.manual {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 19, height: 22)
+                }.buttonStyle(HoverButton(radius: 5)).accessibilityLabel("取消选择")
+            }
         }
         .fixedSize()
         .font(.system(size: 12, weight: .medium))
-        .padding(.horizontal, 6).padding(.vertical, 5)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 5).frame(height: height)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline).allowsHitTesting(false) }
-        .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
         .onHover { inside in
             reader.overTools = inside
-            if !inside { reader.leavePassage() }
+            if inside { reader.enterPassage() } else { reader.leavePassage() }
         }
         .onDisappear { reader.overTools = false }
         .popover(isPresented: Binding(get: { panel != nil }, set: { if !$0 { panel = nil } })) {
             if let panel {
                 if panel == "背景颜色" { palette(target) }
+                else if panel == "提取文字" { FigureText(quote: q, close: dismiss) }
                 else { PassageAnswer(target: target, mode: panel) }
             }
         }
-        .onChange(of: panel) { reader.toolsPinned = panel != nil }
+        .onChange(of: panel) {
+            reader.toolsPinned = panel != nil
+            if panel == nil && !reader.overTools { reader.leavePassage() }
+        }
     }
 
     private func action(_ label: String, _ icon: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            HStack(spacing: 4) { Image(systemName: icon); Text(label) }.padding(.horizontal, 6).frame(height: 26)
+            HStack(spacing: 4) { Image(systemName: icon); Text(label) }.padding(.horizontal, 6)
+                .frame(height: 22)
         }.buttonStyle(HoverButton(radius: 7))
     }
 
@@ -216,6 +236,111 @@ struct ReadingActions: View {
         reader.view?.clearSelection()
         reader.article?.evaluateJavaScript("getSelection().removeAllRanges(); clearHover()")
         w.selection = nil
+    }
+}
+
+private struct FigureText: View {
+    @Environment(Workspace.self) private var w
+    let quote: Quote
+    let close: () -> Void
+    @LocalState private var text = ""
+    @LocalState private var loading = true
+    @LocalState private var error: String?
+    @LocalState private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("提取文字", systemImage: "text.viewfinder").fontWeight(.medium)
+                Spacer()
+                Text("本机识别 · " + quote.location).font(.caption).foregroundStyle(.secondary)
+            }
+            if loading { ProgressView("正在识别…").controlSize(.small) }
+            else if let error { Text(error).foregroundStyle(.secondary) }
+            else {
+                TextEditor(text: $text).font(.body).padding(6).scrollContentBackground(.hidden)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .frame(height: 180).onChange(of: text) { copied = false }
+                HStack {
+                    Button("引用文字到对话") {
+                        var selection = quote
+                        selection.imageBox = nil
+                        selection.text = text.trimmed
+                        w.addQuote(selection)
+                        close()
+                    }
+                    Spacer()
+                    Button(copied ? "已复制" : "复制文字") {
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString(text, forType: .string)
+                    }
+                }.buttonStyle(.link).disabled(text.trimmed.isEmpty)
+            }
+        }.padding(15).frame(width: 335)
+        .task {
+            let files = w.files
+            do {
+                text = try await Task.detached(priority: .userInitiated) { [quote] in
+                    let png = try files.image(for: quote, maxEdge: 2600)
+                    return try VisualBatch.recognize(png, labelsOnly: false).map(\.text).joined(separator: "\n")
+                }.value
+                if text.isEmpty { error = "未识别到文字，可以查看原图或引用图片提问。" }
+            } catch { self.error = error.localizedDescription }
+            loading = false
+        }
+    }
+}
+
+private struct FigurePreview: View {
+    @Environment(Workspace.self) private var w
+    @Environment(\.dismiss) private var dismiss
+    let quote: Quote
+    @LocalState private var image: NSImage?
+    @LocalState private var zoom: CGFloat = 1
+    @LocalState private var error: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text(quote.location + " · 原图").fontWeight(.medium)
+                Spacer()
+                ControlGroup {
+                    Button("缩小", systemImage: "minus.magnifyingglass") { zoom /= 1.5 }.disabled(zoom <= 1)
+                    Button("适应窗口", systemImage: "arrow.down.right.and.arrow.up.left") { zoom = 1 }
+                    Button("放大", systemImage: "plus.magnifyingglass") { zoom *= 1.5 }.disabled(zoom >= 5)
+                }.labelStyle(.iconOnly)
+                if let i = quote.paragraph, let paper = w.opened, !paper.isExample {
+                    Button("重新翻译图表") {
+                        dismiss()
+                        w.translate(paper: paper, only: .init(page: quote.page - 1, block: i))
+                    }.disabled(w.translating != nil)
+                }
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding(16)
+            Divider()
+            if let error { Text(error).padding() }
+            else if let image {
+                GeometryReader { area in
+                    let fit = min(area.size.width / image.size.width, area.size.height / image.size.height)
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(nsImage: image).resizable().interpolation(.high)
+                            .frame(width: image.size.width * fit * zoom, height: image.size.height * fit * zoom)
+                            .frame(minWidth: area.size.width, minHeight: area.size.height)
+                    }.defaultScrollAnchor(.center)
+                }.padding(12)
+            } else { ProgressView().frame(maxHeight: .infinity) }
+        }
+        .frame(width: min(960, (NSScreen.main?.visibleFrame.width ?? 1100) * 0.78),
+               height: min(720, (NSScreen.main?.visibleFrame.height ?? 800) * 0.76))
+        .task {
+            let files = w.files
+            do {
+                let data = try await Task.detached(priority: .userInitiated) { [quote] in
+                    try files.image(for: quote, maxEdge: 3200)
+                }.value
+                image = NSImage(data: data)
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }
 

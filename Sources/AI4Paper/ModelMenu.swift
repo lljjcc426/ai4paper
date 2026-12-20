@@ -85,7 +85,7 @@ struct ModelMenu: View {
                     }
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("推理强度 " + ChatModel.effortName(effort))
-                    .help("推理强度 · " + (effort == model.efforts.first ? "优先快速回答" : "按需联网查证"))
+                    .help("推理强度 · 模型按需使用工具")
             }
         }.font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
     }
