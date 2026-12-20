@@ -41,6 +41,15 @@ struct AI4PaperApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in workspace.save() }
                 .onDisappear { workspace.save() }
                 .task {
+                    // Import accessible legacy entries once. An inaccessible item
+                    // stays untouched and can be replaced in Model Settings.
+                    #if !DEBUG
+                    if let device = DeviceKeys.local {
+                        for api in workspace.library.settings.values where api.provider != .chatGPT {
+                            if device.hasKey(for: api.credentialScope) == nil { _ = try? KeyStore.read(api) }
+                        }
+                    }
+                    #endif
                     workspace.loginState = try? await Codex.login()
                     if workspace.loginState == true { await workspace.refreshModels() }
                 }

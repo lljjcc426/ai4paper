@@ -1,7 +1,40 @@
 import Testing
+import CryptoKit
 import Foundation
 import Security
 @testable import AI4Paper
+
+@Test(.enabled(if: SecureEnclave.isAvailable))
+func deviceKeySurvivesReopenAndCannotMoveBetweenEndpoints() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let vault = DeviceKeys(directory: folder)
+    var api = Provider.openAI.preset
+    let scope = api.credentialScope
+    let value = UUID().uuidString
+    let migrated = try vault.read(scope) { value }
+    #expect(migrated == value)
+    let file = vault.file(for: scope)
+    let bytes = try Data(contentsOf: file)
+    #expect(bytes.range(of: Data(value.utf8)) == nil)
+    #expect(bytes.range(of: Data(api.base.utf8)) == nil)
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+
+    api.effort = "high"
+    api.model = "other-model"
+    let reopened = DeviceKeys(directory: folder)
+    #expect(try reopened.read(api.credentialScope) { "unexpected" } == value)
+    api.base = "https://example.invalid/v1"
+    #expect(reopened.hasKey(for: api.credentialScope) == nil)
+    try bytes.write(to: reopened.file(for: api.credentialScope))
+    #expect(throws: ReadingError.self) { try reopened.read(api.credentialScope) { "unexpected" } }
+
+    let replacement = UUID().uuidString
+    try reopened.save(replacement, for: scope)
+    #expect(try vault.read(scope) { value } == replacement)
+    try reopened.save("", for: scope)
+    #expect(try vault.read(scope) { value } == "")
+}
 
 @Test func keychainAccessDoesNotPromptAndRestoresInteractionOnError() throws {
     var before: DarwinBoolean = false

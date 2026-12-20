@@ -185,9 +185,12 @@ struct ModelPanel: View {
                                     Spacer()
                                     Button("撤销") { removeKey = false }
                                 } else {
-                                    let configured = w.library.settings[connection.provider.id]?.account == connection.account
-                                    let hint = connection.provider == .custom ? "本机服务可留空" : "只保存在 macOS 钥匙串"
-                                    SecureField(configured ? "留空保留原密钥，输入新密钥可替换" : hint, text: $key)
+                                    let stored = w.library.settings[connection.provider.id]?.account == connection.account
+                                    let configured = DeviceKeys.local.map { $0.hasKey(for: connection.credentialScope) == true } ?? stored
+                                    let hint = connection.provider == .custom ? "本机服务可留空"
+                                        : DeviceKeys.local == nil ? "只保存在 macOS 钥匙串"
+                                        : stored ? "请在此填写一次 API Key，保存后更新可沿用" : "在本机加密保存，更新后自动沿用"
+                                    SecureField(configured ? "已保存，留空沿用原密钥" : hint, text: $key)
                                     if configured && key.isEmpty {
                                         Button("移除密钥") { removeKey = true }.buttonStyle(.link)
                                     }

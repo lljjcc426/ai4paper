@@ -30,9 +30,10 @@ struct Connection: Codable, Equatable {
     var model: String
     var effort: String?
     var window: Int?
-    // Only the item identifier is saved in the library. Older entries have no suffix.
+    // keyID is only for locating an existing file-based Keychain entry.
     var keyID: UUID?
-    var account: String { provider.rawValue + "@" + base.trimmed + (keyID.map { "#" + $0.uuidString } ?? "") }
+    var credentialScope: String { provider.rawValue + "@" + base.trimmed }
+    var account: String { credentialScope + (keyID.map { "#" + $0.uuidString } ?? "") }
     var label: String { model.trimmed.isEmpty ? provider.rawValue : model.trimmed }
 
     var apiPayload: JSONObject {
@@ -65,7 +66,7 @@ struct Connection: Codable, Equatable {
             }
             return try await Codex.reply(instruction: system, prompt: prompt, model: model.trimmed, images: images, tools: tools, update: update, effort: effort ?? "low", window: window)
         }
-        let token = try testKey ?? KeyStore.read(account)
+        let token = try testKey ?? KeyStore.read(self)
         if token.isEmpty && provider != .custom { throw ReadingError("请先在「模型设置」填写 \(provider.rawValue) 的 API Key。") }
         let claude = provider == .anthropic
         let path = claude ? "messages" : "chat/completions"
@@ -320,11 +321,18 @@ enum KeyStore {
         return (code, value as? Data)
     }
 
-    static func read(_ account: String) throws -> String {
+    static func read(_ connection: Connection) throws -> String {
+        guard let device = DeviceKeys.local else { return try readKeychain(connection.account) }
+        return try device.read(connection.credentialScope) {
+            try readKeychain(connection.account)
+        }
+    }
+
+    private static func readKeychain(_ account: String) throws -> String {
         let (code, value) = try withoutPrompt { lookup(account) }
         if code == errSecItemNotFound { return "" }
         if authorizationRequired.contains(code) {
-            throw ReadingError("当前版本无法直接读取原密钥。请在「模型设置」重新填写 API Key 并保存，无需输入 Mac 密码。")
+            throw ReadingError("旧密钥无法自动迁移。请在「模型设置」填写一次 API Key 并保存，无需输入 Mac 密码。")
         }
         guard code == errSecSuccess, let data = value else {
             throw ReadingError("无法读取钥匙串（\(code)）。")
@@ -333,6 +341,10 @@ enum KeyStore {
     }
 
     static func save(_ token: String, for connection: inout Connection) throws {
+        if let device = DeviceKeys.local {
+            try device.save(token, for: connection.credentialScope)
+            return
+        }
         var target = connection
         let status = try withoutPrompt {
             let query = item(target.account) as CFDictionary

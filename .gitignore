@@ -14,6 +14,8 @@ dist/
 *.p12
 *.pfx
 *.keychain-db
+*.a4pkey
+AI4Paper*.credentials/
 auth.json
 credentials.json
 secrets.json
