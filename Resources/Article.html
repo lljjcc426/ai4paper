@@ -8,7 +8,8 @@
 @media(prefers-color-scheme:dark){:root{--page:#1e1e1e;--ink:#ededee;--edge:#3a3a3e;--dot:#838387;--link:#aaa5ff;--note:#b7b7bf}}
 *{box-sizing:border-box}
 body{margin:0;color:var(--ink);background:var(--page);font:var(--size)/var(--leading) 'Times New Roman','PingFang SC',serif;-webkit-font-smoothing:antialiased}
-main{margin:auto;max-width:calc(var(--width) + 190px);min-height:100vh;border-inline:1px solid var(--edge);padding:clamp(40px,7.5vw,95px) 0 18vh}
+html{--bar:46px;scroll-padding-top:var(--bar)}
+main{margin:auto;max-width:calc(var(--width) + 190px);min-height:100vh;border-inline:1px solid var(--edge);padding:calc(var(--bar) + clamp(24px,5vw,62px)) 0 18vh}
 article{width:min(calc(100% - 76px),var(--width));margin:auto}
 @media(max-width:875px){main{border:none}}
 @media(max-width:525px){article{width:calc(100% - 46px)}}
@@ -143,7 +144,7 @@ body.original .supplement,body.original .layer,.media.plain .layer,body.chinese 
 .formula .eqno{font:normal .92em 'Times New Roman',serif;flex:none}
 .formula .tex{font:13px/1.65 'SF Mono',Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;
  background:color-mix(in srgb,var(--ink) 4%,var(--page));border-radius:7px;text-align:left;margin:0}
-.formula .switcher{opacity:.65}
+.formula .switcher{opacity:.88}
 .formula:hover .switcher,.formula:focus-within .switcher{opacity:1}
 .formula .grab{cursor:grab;-webkit-user-drag:element;color:var(--link)}
 .formula .grab:active{cursor:grabbing}
@@ -315,7 +316,33 @@ function fitFormulas(scope){
   maths.forEach((math,i)=>{if(sizes[i])math.style.fontSize=sizes[i]+'px'})
   if(mathHit)positionMathHit()
 }
-window.addEventListener('resize',()=>fitFormulas(article))
+// Width changes can rewrap hundreds of earlier paragraphs. Remember the
+// block the reader is looking at before WebKit lays the page out again.
+let readingPosition
+function readingLine(){
+  return (innerHeight + parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop))/2
+}
+function rememberPosition(){
+  if(scrollY<=0)return null
+  const y=readingLine()
+  for(const dy of [0,24,-24,48,-48]){
+    const el=document.elementFromPoint(innerWidth/2,y+dy)?.closest('.block,.media')
+    if(el){
+      const r=el.getBoundingClientRect()
+      return {el,fraction:(y-r.top)/r.height}
+    }
+  }
+}
+function restorePosition(pos){
+  if(!pos?.el.isConnected)return
+  const r=pos.el.getBoundingClientRect()
+  if(r.height)scrollBy(0,r.top+pos.fraction*r.height-readingLine())
+}
+window.addEventListener('resize',()=>{
+  fitFormulas(article)
+  restorePosition(readingPosition)
+  report()
+})
 function showFormula(el,item,plate){
   const tex=item.visual?.latex
   const raw=tex||item.formulaText
@@ -569,8 +596,7 @@ function build(data){
   })
 }
 function update(data,settings){
-  const center=document.elementFromPoint(innerWidth/2,80)?.closest('.block,.media')
-  const offset=center?.getBoundingClientRect().top
+  const position=rememberPosition()
   if(data&&!blocks.length)build(data)
   for(const view of visuals){
     if(data)paintVisual(view,data[view.p][view.i])
@@ -594,7 +620,7 @@ function update(data,settings){
   vars.setProperty('--width',settings.width+'px')
   vars.setProperty('--leading',settings.leading)
   fitFormulas(article)
-  if(center && center.isConnected)scrollBy(0,center.getBoundingClientRect().top-offset)
+  restorePosition(position)
   report()
 }
 function jump(p,i){
@@ -620,6 +646,7 @@ function visiblePage(){
   return left
 }
 function report(){
+  readingPosition=rememberPosition()
   const page=visiblePage()
   if(page!==active){active=page;send('page',{page})}
 }

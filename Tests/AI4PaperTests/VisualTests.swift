@@ -173,3 +173,27 @@ import SwiftUI
     #expect(pages[0][1].original == "^{†} Equal work ^{∗} Correspondence")
     #expect(pages[1].isEmpty)
 }
+
+@MainActor @Test func articleKeepsReadingLineAcrossSidebarAndLanguageChanges() async throws {
+    let store = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    let w = Workspace(files: store)
+    w.reader.bilingual = true
+    w.reader.pages = [(0..<36).map { _ in
+        Paragraph(original: String(repeating: "Average pooling and spatial information. ", count: 8),
+                  translation: String(repeating: "平均池化及空间信息。", count: 6), role: .body)
+    }]
+    let view = ArticleView(paper: .example, workspace: w, reader: w.reader)
+    let coordinator = view.makeCoordinator()
+    let web = view.makeReader(coordinator: coordinator)
+    web.setFrameSize(NSSize(width: 490, height: 640))
+    defer { ArticleView.dismantleNSView(web, coordinator: coordinator) }
+    for _ in 0..<150 where !coordinator.ready { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(coordinator.ready)
+    let before = try await web.evaluateJavaScript("jump(0,18); rememberPosition()?.el.id")
+    try #require(before as? String == "p0-18")
+    web.setFrameSize(NSSize(width: 735, height: 640))
+    let after = try await web.evaluateJavaScript("window.dispatchEvent(new Event('resize'));rememberPosition()?.el.id")
+    #expect(after as? String == "p0-18")
+    let mode = try await web.evaluateJavaScript("update(null,{mode:'original',size:18,leading:1.5,width:680});rememberPosition()?.el.id")
+    #expect(mode as? String == "p0-18")
+}

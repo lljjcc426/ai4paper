@@ -23,55 +23,150 @@ enum EditTarget: Identifiable {
 final class PendingReply {
     let model: String
     var partial = ""
+    let started = Date()
+    var status = "整理上下文"
+    var activity = AnswerActivity()
+    var summary = ""
+
+    func receive(_ event: AnswerEvent) {
+        switch event {
+        case .status(let label):
+            if label != status {
+                activity.steps.append(status)
+                status = label
+            }
+        case .summary(let value):
+            summary = value
+        case .text(let text):
+            if !text.isEmpty, status != "正在生成回答" { receive(.status("正在生成回答")) }
+            partial = text
+        }
+    }
+
+    func finish() -> AnswerActivity {
+        if status != "正在生成回答" { activity.steps.append(status) }
+        if !summary.isEmpty { activity.steps.append(summary) }
+        activity.seconds = Int(Date().timeIntervalSince(started))
+        return activity
+    }
     var task: Task<Void, Never>?
 
     init(model: String) { self.model = model }
 }
 
 @Observable @MainActor
+private final class SharedLibrary {
+    var data = Library()
+    var replies: [UUID: PendingReply] = [:]
+    var replyErrors: [UUID: String] = [:]
+    var readOnly = false
+    var imports: [(urls: [URL], folder: UUID?, target: UUID?)] = []
+    var importProgress: String?
+    var loginState: Bool?
+    var translationTask: Task<Void, Never>?
+    var translating: UUID?
+    var translationProgress = ""
+    var layouts = [UUID: Task<Void, Never>]()
+    var layoutProgress = [UUID: Int]()
+}
+
+@Observable @MainActor
 final class Workspace {
     let files: Papers
-    var library = Library()
+    private let shared: SharedLibrary
+    private weak var primary: Workspace?
+    private(set) var windowChat: UUID?
+    var library: Library {
+        get { shared.data }
+        set { shared.data = newValue }
+    }
     var shelf: Shelf?
     var sidebar = true
     var settings = false
     var editing: EditTarget?
+    var removing: Conversation?
     var error: String?
-    var importProgress: String?
-    private var imports: [(urls: [URL], folder: UUID?, target: UUID?)] = []
-    var loginState: Bool?
-    var focusComposer = 0
-
-    // The active conversation is always first. Only user-initiated sends call the model.
-    var chat: Conversation {
-        get { library.chats[0] }
-        set { library.chats[0] = newValue }
+    var importProgress: String? {
+        get { shared.importProgress }
+        set { shared.importProgress = newValue }
     }
+    private var imports: [(urls: [URL], folder: UUID?, target: UUID?)] {
+        get { shared.imports }
+        set { shared.imports = newValue }
+    }
+    var loginState: Bool? {
+        get { shared.loginState }
+        set { shared.loginState = newValue }
+    }
+    var focusComposer = 0
+    var focusLibrarySearch = 0
+
+    // Only the main window orders the list for restoration. Detached windows
+    // select by ID and share saved edits, pending replies and background work.
+    private var activeIndex: Int {
+        guard let windowChat else { return 0 }
+        return library.chats.firstIndex { $0.id == windowChat } ?? 0
+    }
+    var chat: Conversation {
+        get { library.chats[activeIndex] }
+        set { library.chats[activeIndex] = newValue }
+    }
+    var project: Paper? { chat.projectID.flatMap(library.paper) }
     var opened: Paper? { chat.reader.flatMap(library.paper) }
     var attachments: [Paper] { chat.attachments.compactMap(library.paper) }
     var selection: Quote?
     var draggedQuote: Quote?
     var articleDrag: Quote?
     var reader = ReaderState()
-    private(set) var replies: [UUID: PendingReply] = [:]
-    private(set) var replyErrors: [UUID: String] = [:]
+    private(set) var replies: [UUID: PendingReply] {
+        get { shared.replies }
+        set { shared.replies = newValue }
+    }
+    private(set) var replyErrors: [UUID: String] {
+        get { shared.replyErrors }
+        set { shared.replyErrors = newValue }
+    }
     var reply: PendingReply? { replies[chat.id] }
     var attaching: Bool { imports.contains { $0.target == chat.id } }
-    var translationTask: Task<Void, Never>?
-    private var layouts = [UUID: Task<Void, Never>]()
-    var layoutProgress = [UUID: Int]()
-    var translating: UUID?
-    var translationProgress = ""
+    var translationTask: Task<Void, Never>? {
+        get { shared.translationTask }
+        set { shared.translationTask = newValue }
+    }
+    private var layouts: [UUID: Task<Void, Never>] {
+        get { shared.layouts }
+        set { shared.layouts = newValue }
+    }
+    var layoutProgress: [UUID: Int] {
+        get { shared.layoutProgress }
+        set { shared.layoutProgress = newValue }
+    }
+    var translating: UUID? {
+        get { shared.translating }
+        set { shared.translating = newValue }
+    }
+    var translationProgress: String {
+        get { shared.translationProgress }
+        set { shared.translationProgress = newValue }
+    }
     private var saveTask: Task<Void, Never>?
-    private var readOnlyLibrary = false
+    init(sharing other: Workspace, chatID: UUID) {
+        shared = other.shared
+        primary = other
+        files = other.files
+        windowChat = chatID
+        sidebar = false
+        restoreReader()
+    }
 
     init(files: Papers = Papers()) {
         self.files = files
+        shared = SharedLibrary()
         if FileManager.default.fileExists(atPath: files.indexURL.path) {
             do {
                 library = try JSONDecoder().decode(Library.self, from: Data(contentsOf: files.indexURL))
+                library.groupLegacyChats()
             } catch {
-                readOnlyLibrary = true
+                shared.readOnly = true
                 self.error = "书库索引读取失败，已暂停写入。\(error.localizedDescription)"
             }
         }
@@ -87,7 +182,7 @@ final class Workspace {
     }
 
     func save() {
-        guard !readOnlyLibrary else { return }
+        guard !shared.readOnly else { return }
         if let id = reader.paperID, let i = library.papers.firstIndex(where: { $0.id == id }) {
             library.papers[i].page = reader.page
             library.papers[i].readingStyle = reader.bilingual ? reader.style : nil
@@ -109,42 +204,113 @@ final class Workspace {
         chat.hasContent || attaching
     }
 
-    func newChat() {
+    func newChat(in paper: Paper? = nil) {
+        // Each project needs at most one untouched composer. Keep drafts and pending imports.
+        if let paper, let blank = library.chats.first(where: {
+            $0.projectID == paper.id && $0.untouched && $0.attachments == [paper.id]
+        }), !imports.contains(where: { $0.target == blank.id }) {
+            activate(blank.id)
+            show(paper, attach: true)
+            focusComposer += 1
+            return
+        }
         save()
-        if keepCurrentChat { library.chats.insert(Conversation(), at: 0) }
-        else { chat = Conversation() }
+        let next = Conversation()
+        if !keepCurrentChat { chat = next }
+        else if windowChat != nil { library.chats.append(next) }
+        else { library.chats.insert(next, at: 0) }
+        if windowChat != nil { windowChat = next.id }
         shelf = nil
-        restoreReader()
+        if let paper { show(paper, attach: true) }
+        else { restoreReader() }
         focusComposer += 1
         save()
     }
 
     func activate(_ id: UUID) {
         shelf = nil
-        guard chat.id != id, let i = library.chats.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = library.chats.firstIndex(where: { $0.id == id }) else { return }
+        library.chats[i].unread = nil
+        guard chat.id != id else { saveSoon(); return }
         save()
-        let next = library.chats.remove(at: i)
-        if !keepCurrentChat { library.chats.removeFirst() }
-        library.chats.insert(next, at: 0)
+        if windowChat != nil {
+            let old = chat.id
+            if !keepCurrentChat { library.chats.removeAll { $0.id == old } }
+            windowChat = id
+        } else {
+            let keep = keepCurrentChat
+            let next = library.chats.remove(at: i)
+            if !keep { library.chats.removeFirst() }
+            library.chats.insert(next, at: 0)
+        }
         restoreReader()
         save()
+    }
+
+    func editChat(_ id: UUID, _ edit: (inout Conversation) -> Void) {
+        guard let i = library.chats.firstIndex(where: { $0.id == id }) else { return }
+        edit(&library.chats[i])
+        save()
+    }
+
+    func archive(_ item: Conversation) {
+        let archive = item.archived != true
+        editChat(item.id) { $0.archived = archive }
+        if archive && item.id == chat.id {
+            if let next = library.chats.first(where: { $0.projectID == item.projectID && $0.archived != true }) {
+                activate(next.id)
+            } else { newChat() }
+        }
+    }
+
+    func branch(_ item: Conversation, through messageID: UUID? = nil) {
+        var copy = item
+        copy.id = UUID()
+        copy.name = "分叉 · " + item.title
+        copy.branchedFrom = item.id
+        copy.unread = nil
+        copy.pinned = nil
+        copy.archived = nil
+        copy.draft = ""
+        copy.quotes = []
+        copy.related = nil
+        copy.updated = Date()
+        if let messageID, let i = item.messages.firstIndex(where: { $0.id == messageID }) {
+            copy.messages = Array(item.messages.prefix(i+1))
+        }
+        library.chats.append(copy)
+        activate(copy.id)
+        focusComposer += 1
+    }
+
+    func referenceChat(_ id: UUID) {
+        if chat.related?.contains(id) != true { chat.related = (chat.related ?? []) + [id] }
+        shelf = nil
+        focusComposer += 1
+        saveSoon()
     }
 
     func removeChat(_ id: UUID) {
         replyErrors[id] = nil
         if chat.id == id { newChat() }
+        if primary?.chat.id == id { primary?.newChat() }
         library.chats.removeAll { $0.id == id }
+        for index in library.chats.indices where library.chats[index].related?.contains(id) == true {
+            library.chats[index].related?.removeAll { $0 == id }
+        }
         save()
     }
 
     func show(_ paper: Paper, attach: Bool = false, startNew: Bool = false, at page: Int? = nil) {
-        if startNew && !chat.attachments.contains(paper.id) {
-            if let prior = library.chats.first(where: { $0.hasContent && $0.attachments == [paper.id] }) {
+        if startNew && (chat.archived == true || (paper.isExample ? !chat.attachments.contains(paper.id) : chat.projectID != paper.id)) {
+            if let prior = library.chats.first(where: { $0.archived != true && $0.hasContent && (paper.isExample ? $0.attachments == [paper.id] : $0.projectID == paper.id) }) {
                 activate(prior.id)
             } else {
                 newChat()
             }
         }
+        if startNew { chat.unread = nil }
+        if attach && !paper.isExample && chat.projectID == nil { chat.projectID = paper.id }
         if attach && !paper.isExample && chat.messages.isEmpty && chat.quotes.isEmpty { chat.attachments.removeAll { $0 == Paper.example.id } }
         shelf = nil
         if attach && !chat.attachments.contains(paper.id) { chat.attachments.append(paper.id) }
@@ -194,6 +360,7 @@ final class Workspace {
     }
 
     func addQuote(_ quote: Quote) {
+        if chat.projectID == nil, quote.paperID != Paper.example.id { chat.projectID = quote.paperID }
         let duplicate = chat.quotes.contains {
             $0.paperID == quote.paperID && $0.page == quote.page && $0.text == quote.text &&
             $0.imageBox == quote.imageBox && $0.paragraph == quote.paragraph && $0.translated == quote.translated
@@ -290,6 +457,7 @@ final class Workspace {
                     if thread.messages.isEmpty && thread.quotes.isEmpty {
                         thread.attachments.removeAll { $0 == Paper.example.id }
                     }
+                    if thread.projectID == nil { thread.projectID = first.id }
                     thread.attachments += imported.filter { !thread.attachments.contains($0) }
                     library.chats[i] = thread
                     if id == chat.id {
@@ -317,15 +485,23 @@ final class Workspace {
             if question.isEmpty && !chat.quotes.isEmpty { question = "请用通俗的中文解释引用的内容。" }
             if question.isEmpty && !attachments.isEmpty { question = "请概括论文的核心问题、方法、主要结论和局限，并注明页码。" }
             guard !question.isEmpty else { return }
-            let item = Message(text: question, quotes: chat.quotes, papers: attachments.map(reference))
+            let related = Set((chat.related ?? []) + library.references(to: question, excluding: chat.id))
+            let item = Message(text: question, quotes: chat.quotes, papers: attachments.map(reference),
+                               related: related.isEmpty ? nil : Array(related))
+            chat.related = nil
             chat.messages.append(item)
             chat.draft = ""
             chat.quotes = []
         }
+        chat.unread = nil
         chat.updated = Date()
         save()
         let id = chat.id
         let messages = chat.messages
+        let chats = library.chats
+        let memory = library.memoryEnabled == true
+        let online = chat.online == true
+        let endpoint = online ? library.searchEndpoint : nil
         let connection = library.connection
         let store = files
         let pending = PendingReply(model: connection.label)
@@ -334,19 +510,30 @@ final class Workspace {
         pending.task = Task {
             defer { replies[id] = nil }
             do {
-                let (prompt, images) = try await Task.detached {
-                    let prompt = try Prompt.conversation(messages, files: store)
+                let (prompt, images, tools) = try await Task.detached {
+                    let papers = try PaperText.load(messages.last?.papers ?? [], files: store)
+                    let records = ChatRecord.allowed(chats, current: id, selected: messages.last?.related ?? [], memory: memory)
+                    let tools = ResearchTools(papers: papers, records: records, online: online, endpoint: endpoint)
+                    let refs = records.enumerated().compactMap { i, item in
+                        item.explicit ? "用户指定的会话 \(i + 1)《\(item.title)》，可用 read_chat 读取。" : nil
+                    }
+                    let prompt = try (refs + [Prompt.conversation(messages, papers: papers)]).joined(separator: "\n\n")
                     let images = try (messages.last?.quotes ?? []).filter { $0.imageBox != nil }
                         .map { try store.image(for: $0) }
-                    return (prompt, images)
+                    return (prompt, images, tools)
                 }.value
                 try Task.checkCancellation()
-                let response = try await connection.answer(system: Prompt.chat, prompt: prompt, images: images) { text in
-                    await MainActor.run { pending.partial = text }
+                if !tools.papers.isEmpty {
+                    pending.receive(.status("已准备 \(tools.papers.count) 篇论文 · 可按页查找"))
+                }
+                let response = try await connection.answer(system: Prompt.chat, prompt: prompt, images: images, tools: tools) { event in
+                    await MainActor.run { pending.receive(event) }
                 }
                 try Task.checkCancellation()
                 if let i = library.chats.firstIndex(where: { $0.id == id }) {
-                    library.chats[i].messages.append(Message(text: response, model: connection.label, papers: messages.last?.answerSources ?? []))
+                    library.chats[i].messages.append(Message(text: response, model: connection.label, papers: messages.last?.answerSources ?? [],
+                                                             activity: pending.finish()))
+                    if chat.id != id { library.chats[i].unread = true }
                     save()
                 }
             } catch {

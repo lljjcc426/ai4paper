@@ -11,7 +11,6 @@ struct ReaderView: View {
     @LocalState private var appearance = false
     @LocalState private var number = ""
     @FocusState private var focusSearch: Bool
-    @Namespace private var modeLens
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -44,18 +43,14 @@ struct ReaderView: View {
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     IconButton("xmark", "收起原文", size: 12) { w.closeReader() }
                 }.padding(.horizontal, 5).padding(.vertical, 2).glassPlate()
-            }.padding(.horizontal, 16).frame(height: 50)
-            HStack(spacing: 7) {
-                modePicker
-                Spacer(minLength: 0)
-                if reader.bilingual {
-                    ViewThatFits(in: .horizontal) {
-                        articleTools(.full)
-                        articleTools(.menus)
-                        articleTools(.icons)
-                    }
-                } else { controls }
-            }.glassControls().frame(height: 34).padding(.horizontal, 13).padding(.bottom, 10)
+            }.padding(.horizontal, 14).frame(height: 44)
+            if !reader.bilingual {
+                HStack(spacing: 6) {
+                    modePicker
+                    Spacer(minLength: 0)
+                    controls
+                }.padding(.horizontal, 11).padding(.bottom, 8)
+            }
             if reader.bilingual && w.translating == paper.id {
                 HStack(spacing: 9) {
                     ProgressView().controlSize(.small)
@@ -64,11 +59,12 @@ struct ReaderView: View {
                     Button("停止翻译") { w.translationTask?.cancel() }.buttonStyle(.link)
                 }.padding(.horizontal, 16).padding(.bottom, 8)
             } else if !reader.bilingual && reader.searchOpen { searchBar }
-            Color.hairline.frame(height: 1)
+            if !reader.bilingual { Color.hairline.frame(height: 1) }
             ZStack(alignment: .bottom) {
                 if reader.bilingual {
                     if reader.layoutReady {
                         ArticleView(paper: paper, workspace: w, reader: reader)
+                            .overlay(alignment: .top) { readingBar }
                     } else {
                         let done = w.layoutProgress[paper.id] ?? 0
                         VStack(spacing: 14) {
@@ -77,6 +73,7 @@ struct ReaderView: View {
                             ProgressView(value: Double(done), total: Double(paper.pageCount)).frame(width: 180)
                             Text("本机识别图文与段落  \(done) / \(paper.pageCount)").font(.callout).foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .overlay(alignment: .top) { readingBar }
                     }
                 } else {
                     PDFSurface(paper: paper, workspace: w, reader: reader)
@@ -135,41 +132,41 @@ struct ReaderView: View {
         }
     }
 
-    private var modePicker: some View {
-        let current = reader.bilingual ? reader.style : nil
-        return HStack(spacing: 0) {
-            modeButton("PDF", nil, current)
-            modeButton("重排", .original, current)
-            modeButton("双语", .parallel, current)
-            if reader.summary.translated > 0 || current == .chinese {
-                modeButton("译文", .chinese, current)
+    private var readingBar: some View {
+        HStack(spacing: 8) {
+            modePicker
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                articleTools(.full)
+                articleTools(.menus)
+                articleTools(.icons)
             }
         }
-        .padding(3).fixedSize().glassPlate()
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: current)
+        .glassControls().frame(height: 34)
+        .padding(.horizontal, 12).padding(.top, 3).padding(.bottom, 9)
+        .background {
+            Rectangle().fill(.thinMaterial)
+                .overlay(Color.sheet.opacity(0.55))
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0.44),
+                                             .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
+                .padding(.bottom, -15).allowsHitTesting(false)
+        }
     }
 
-    private func modeButton(_ title: String, _ mode: ArticleStyle?, _ current: ArticleStyle?) -> some View {
-        let selected = current == mode
-        return Button {
-            if let mode {
+    private var modePicker: some View {
+        let hasTranslation = reader.summary.translated > 0 || reader.style == .chinese
+        let modes: [ArticleStyle?] = hasTranslation ? [nil, .original, .parallel, .chinese] : [nil, .original, .parallel]
+        let current = reader.bilingual ? reader.style : nil
+        return GlassSegments(items: zip(modes, ["PDF", "重排", "双语", "译文"]).map { mode, title in
+            .init(title, help: mode?.rawValue ?? "原 PDF 第 \(reader.page) 页")
+        }, index: modes.firstIndex(of: current) ?? 0, width: 44) { i in
+            if let mode = modes[i] {
                 reader.style = mode
                 reader.bilingual = true
                 if mode == .parallel { reader.requestTranslation = true }
             } else { reader.bilingual = false }
-        } label: {
-            Text(title).font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                .frame(width: 43, height: 28)
-                .foregroundStyle(selected ? Color.white : Color.primary)
-                .background {
-                    if selected {
-                        Capsule().fill(Color(nsColor: .systemBlue).gradient)
-                            .matchedGeometryEffect(id: "current", in: modeLens)
-                    }
-                }
-        }.buttonStyle(HoverButton(radius: 14))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .help(mode?.rawValue ?? "原 PDF 第 \(reader.page) 页")
+        }
     }
 
     private var controls: some View {
@@ -269,7 +266,7 @@ struct ReaderView: View {
                 }
             } label: { toolLabel("translate", "全文翻译", compact: labels == .icons) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .foregroundStyle(reader.style != .original && reader.summary.translated > 0 ? Color.inkBlue : Color.primary)
+                .foregroundStyle(Color.primary)
             Button {
                 reader.screenshotTranslation = true
                 reader.bilingual = false
@@ -278,7 +275,7 @@ struct ReaderView: View {
                 .help("框选 PDF，并将图片和翻译要求添加到对话")
             Button { reader.emphasis.toggle() } label: { toolLabel("lightbulb", "重点高亮", compact: compact) }
                 .foregroundStyle(reader.emphasis ? Color.inkBlue : Color.primary).help("按关键词高亮方法与结果句")
-            Button { appearance.toggle() } label: { toolLabel("textformat.size", "文字", compact: compact) }
+            Button { appearance.toggle() } label: { toolLabel("textformat", "文字", compact: compact) }
                 .help("文字设置").popover(isPresented: $appearance, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack {
@@ -320,7 +317,7 @@ struct ReaderView: View {
                 }
             } label: { toolLabel("list.bullet", "目录", compact: compact) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("跳转到章节")
+                .foregroundStyle(Color.primary).help("跳转到章节")
         }
     }
 
@@ -343,7 +340,7 @@ struct ReaderView: View {
                 Label("引用到对话", systemImage: "quote.opening").font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white).padding(.horizontal, 11).frame(height: 29)
                     .background(Color.inkBlue, in: Capsule())
-            }.buttonStyle(.plain).help("引用到对话  ⌘J")
+            }.buttonStyle(HoverButton(radius: 16)).help("引用到对话  ⌘J")
             IconButton("xmark", "取消选择", size: 10) {
                 w.selection = nil
                 reader.view?.clearSelection()

@@ -67,6 +67,10 @@ struct ModelPanel: View {
     @LocalState private var savedKey = ""
     @LocalState private var status = ""
     @LocalState private var failed = false
+    @LocalState private var tools = false
+    @LocalState private var memory = false
+    @LocalState private var endpoint = ""
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @LocalState private var action: Task<Void, Never>?
 
     var body: some View {
@@ -75,14 +79,14 @@ struct ModelPanel: View {
                 Mark(size: 26)
                 Text("模型设置").font(.system(size: 17, weight: .semibold))
                 Spacer()
-                IconButton("xmark", "关闭", size: 12) { dismiss() }
+                IconButton("xmark", "关闭", size: 12) { dismiss() }.glassPlate(Circle(), interactive: true)
             }.padding(.horizontal, 22).frame(height: 64)
             Divider()
             HStack(alignment: .top, spacing: 0) {
                 VStack(spacing: 4) {
                     ForEach(Provider.allCases) { provider in
-                        let selected = connection.provider == provider
-                        Button { load(provider) } label: {
+                        let selected = !tools && connection.provider == provider
+                        Button { tools = false; load(provider) } label: {
                             HStack(spacing: 9) {
                                 Image(systemName: provider == .chatGPT ? "person.crop.circle" : "key.horizontal")
                                     .frame(width: 17)
@@ -96,11 +100,30 @@ struct ModelPanel: View {
                         }.buttonStyle(HoverButton(radius: 18)).disabled(action != nil)
                     }
                     Spacer()
+                    Divider().padding(.horizontal, 8)
+                    Button { tools = true; status = "" } label: {
+                        Label("工具与记忆", systemImage: "slider.horizontal.3")
+                            .font(.system(size: 13, weight: tools ? .semibold : .regular))
+                            .padding(.horizontal, 11).frame(maxWidth: .infinity, minHeight: 35, alignment: .leading)
+                            .foregroundStyle(tools ? Color.inkBlue : Color.primary)
+                            .background(tools ? Color.inkBlue.opacity(0.12) : Color.clear, in: Capsule())
+                    }.buttonStyle(HoverButton(radius: 18)).disabled(action != nil)
                 }.padding(9).frame(width: 179)
                     .glassPlate(RoundedRectangle(cornerRadius: 19, style: .continuous))
                     .padding(.leading, 10).padding(.vertical, 10)
                 VStack(alignment: .leading, spacing: 14) {
-                    if connection.provider == .chatGPT {
+                    if tools {
+                        Text("工具与记忆").font(.system(size: 17, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 7) {
+                            Toggle("跨会话记忆", isOn: $memory).toggleStyle(.switch)
+                                .font(.system(size: 13, weight: .medium))
+                            Text("关闭时，仅本轮用 @ 或会话名明确指定的记录可供读取。开启后，模型可按需查找其他会话，包括已归档消息和引文。")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }.padding(12).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
+                        field("网页检索服务 · 可选") { TextField("http://127.0.0.1:4496/mcp", text: $endpoint) }
+                        Text("每个对话单独开启联网。留空时 ChatGPT 可直接搜索网页，所有支持工具的模型都可查 Crossref。填写 agent-web-search 的 /mcp 地址后可搜索并读取网页。查询词将发送给检索服务。")
+                            .foregroundStyle(.secondary).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    } else if connection.provider == .chatGPT {
                         Text("使用 ChatGPT 订阅").font(.system(size: 17, weight: .semibold))
                         Text("通过本机 Codex CLI 使用 ChatGPT 的 Codex 额度。登录在浏览器完成，AI4Paper 不读取账号令牌。")
                             .foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
@@ -111,7 +134,8 @@ struct ModelPanel: View {
                                 Spacer()
                                 if w.loginState == true { Button("刷新状态") { checkLogin() } }
                                 else { Button("登录 ChatGPT") { checkLogin(launch: true) } }
-                            }.disabled(action != nil)
+                            }.disabled(action != nil).padding(12)
+                                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
                             Text(path).font(.caption).lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary).textSelection(.enabled)
                         } else {
                             Link("安装 Codex CLI 后重新打开设置", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
@@ -136,27 +160,35 @@ struct ModelPanel: View {
                         Text(status).lineLimit(3).foregroundStyle(failed ? Color.red : Color.secondary)
                             .font(.system(size: 12)).textSelection(.enabled)
                     }
-                }.padding(24).textFieldStyle(.roundedBorder)
+                }.padding(.horizontal, 22).padding(.vertical, 17).font(.system(size: 12.5))
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(height: 360)
+            }.frame(height: 370)
+                .animation(reduced ? nil : .snappy(duration: 0.18), value: tools)
             Divider()
             HStack(spacing: 12) {
                 if action != nil {
                     ProgressView().controlSize(.small)
                     Button("停止") { action?.cancel() }
-                } else {
+                } else if !tools {
                     Button("测试连接") { test() }.help("向模型发送一条简短测试消息，可能使用额度。")
                 }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存并使用") {
+                Button(tools ? "保存" : "保存并使用") {
                     do {
-                        try connection.validate()
-                        if connection.provider != .chatGPT && key.trimmed != savedKey {
+                        if !endpoint.trimmed.isEmpty {
+                            try Connection(provider: .custom, base: endpoint.trimmed, model: "agent-web-search").validate()
+                        }
+                        if !tools { try connection.validate() }
+                        if !tools && connection.provider != .chatGPT && key.trimmed != savedKey {
                             try KeyStore.save(key.trimmed, account: connection.account)
                         }
-                        w.library.settings[connection.provider.id] = connection
-                        w.library.provider = connection.provider
+                        w.library.memoryEnabled = memory
+                        w.library.searchEndpoint = endpoint.trimmed.isEmpty ? nil : endpoint.trimmed
+                        if !tools {
+                            w.library.settings[connection.provider.id] = connection
+                            w.library.provider = connection.provider
+                        }
                         w.save()
                         dismiss()
                     } catch { failed = true; status = error.localizedDescription }
@@ -164,14 +196,19 @@ struct ModelPanel: View {
             }.padding(.horizontal, 22).frame(height: 60)
         }
         .frame(width: 668)
-        .onAppear { load(w.library.provider) }
+        .onAppear {
+            memory = w.library.memoryEnabled == true
+            endpoint = w.library.searchEndpoint ?? ""
+            load(w.library.provider)
+        }
         .onDisappear { action?.cancel() }
     }
 
     private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.system(size: 12, weight: .medium))
-            content()
+            content().textFieldStyle(.plain).padding(.horizontal, 11).frame(height: 32)
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 

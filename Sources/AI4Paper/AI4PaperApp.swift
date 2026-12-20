@@ -3,6 +3,17 @@ import AppKit
 import UniformTypeIdentifiers
 
 @main
+enum EntryPoint {
+    @MainActor static func main() async throws {
+        let args = CommandLine.arguments
+        if args.count == 3, args[1] == "--paper-tools" {
+            try await PaperToolServer.serve(args[2])
+        } else {
+            AI4PaperApp.main()
+        }
+    }
+}
+
 struct AI4PaperApp: App {
     #if DEBUG
     @LocalState private var workspace = Workspace(files: Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-Development")))
@@ -24,39 +35,112 @@ struct AI4PaperApp: App {
         Window("AI4Paper", id: "workspace") {
             RootView()
                 .environment(workspace)
+                .containerBackground(.thinMaterial, for: .window)
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        Button { workspace.sidebar.toggle() } label: {
+                            Label(workspace.sidebar ? "收起侧栏" : "显示侧栏", systemImage: "sidebar.left")
+                        }.help(workspace.sidebar ? "收起侧栏" : "显示侧栏")
+                    }
+                }
                 .frame(minWidth: 1000, minHeight: 620)
                 .onOpenURL { url in workspace.importPDFs([url], attach: true) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in workspace.save() }
                 .onDisappear { workspace.save() }
                 .task { workspace.loginState = try? await Codex.login() }
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1320, height: 820)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("新对话") { workspace.newChat() }.keyboardShortcut("n")
-                Button("打开 PDF…") { workspace.selectFiles() }.keyboardShortcut("o")
-                Button("我的书库") { workspace.shelf = .all }.keyboardShortcut("l")
+        .commands { PaperCommands(primary: workspace) }
+
+        WindowGroup("AI4Paper", id: "conversation", for: UUID.self) { $chatID in
+            if chatID != nil {
+                ConversationWindow(primary: workspace, selection: $chatID)
             }
-            CommandGroup(replacing: .appSettings) {
-                Button("模型设置…") { workspace.settings = true }.keyboardShortcut(",")
+        }
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 1120, height: 770)
+        .commandsRemoved()
+    }
+}
+
+private struct ConversationWindow: View {
+    @LocalState private var detail: Workspace?
+    let primary: Workspace
+    @Binding var selection: UUID?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let detail {
+            RootView()
+                .environment(detail)
+                .containerBackground(.thinMaterial, for: .window)
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        Button { detail.sidebar.toggle() } label: {
+                            Label(detail.sidebar ? "收起侧栏" : "显示侧栏", systemImage: "sidebar.left")
+                        }
+                    }
+                }
+                .frame(minWidth: 1000, minHeight: 620)
+                .navigationTitle(detail.chat.title)
+                .onChange(of: detail.windowChat) { selection = detail.windowChat }
+                .onChange(of: detail.library.chats.map(\.id), initial: true) {
+                    if let id = detail.windowChat, !detail.library.chats.contains(where: { $0.id == id }) { dismiss() }
+                }
+                .onDisappear {
+                    detail.save()
+                    DispatchQueue.main.async {
+                        let windows = NSApp.orderedWindows.filter { $0.isVisible && $0.canBecomeKey && !$0.isMiniaturized }
+                        if NSApp.keyWindow == nil { windows.first?.makeKeyAndOrderFront(nil) }
+                    }
+                }
+        } else {
+            Color.clear.onAppear {
+                if let selection { detail = Workspace(sharing: primary, chatID: selection) }
             }
-            CommandMenu("阅读") {
-                Button("显示或隐藏侧栏") { workspace.sidebar.toggle() }.keyboardShortcut("\\")
-                Divider()
-                Group {
-                    Button("引用到对话") { if let q = workspace.selection { workspace.addQuote(q) } }
-                        .keyboardShortcut("j").disabled(workspace.selection == nil)
+        }
+    }
+}
+
+private struct PaperCommands: Commands {
+    let primary: Workspace
+    @FocusedValue(Workspace.self) private var focused
+    private var workspace: Workspace { focused ?? primary }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("新对话") { workspace.newChat() }.keyboardShortcut("n")
+            Button("新建论文对话") { workspace.newChat(in: workspace.project) }
+                .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(workspace.project == nil)
+            Button("打开 PDF…") { workspace.selectFiles() }.keyboardShortcut("o")
+            Button("我的书库") { workspace.shelf = .all }.keyboardShortcut("l")
+            if workspace.shelf != nil {
+                Button("搜索书库") { workspace.focusLibrarySearch += 1 }.keyboardShortcut("f")
+            }
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("模型设置…") { workspace.settings = true }.keyboardShortcut(",")
+        }
+        CommandMenu("阅读") {
+            Button("显示或隐藏侧栏") { workspace.sidebar.toggle() }.keyboardShortcut("\\")
+            Divider()
+            Group {
+                Button("引用到对话") { if let q = workspace.selection { workspace.addQuote(q) } }
+                    .keyboardShortcut("j").disabled(workspace.selection == nil)
+                if workspace.shelf == nil {
                     Button("查找原文") {
                         workspace.reader.bilingual = false
                         workspace.reader.searchOpen = true
                     }.keyboardShortcut("f")
-                    Button("PDF / AI 重排") { workspace.reader.bilingual.toggle() }.keyboardShortcut("b", modifiers: [.command,.shift])
-                    Button("放大") { workspace.reader.zoom(1) }.keyboardShortcut("=")
-                    Button("缩小") { workspace.reader.zoom(-1) }.keyboardShortcut("-")
-                    Button("适合宽度") { workspace.reader.zoom(0) }.keyboardShortcut("0")
-                }.disabled(workspace.opened == nil || workspace.shelf != nil)
-            }
+                }
+                Button("PDF / AI 重排") { workspace.reader.bilingual.toggle() }.keyboardShortcut("b", modifiers: [.command,.shift])
+                Button("放大") { workspace.reader.zoom(1) }.keyboardShortcut("=")
+                Button("缩小") { workspace.reader.zoom(-1) }.keyboardShortcut("-")
+                Button("适合宽度") { workspace.reader.zoom(0) }.keyboardShortcut("0")
+            }.disabled(workspace.opened == nil || workspace.shelf != nil)
         }
     }
 }
@@ -120,7 +204,7 @@ struct IconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: size, weight: .medium)).frame(width: 28, height: 28)
-        }.buttonStyle(HoverButton()).help(title).accessibilityLabel(title)
+        }.buttonStyle(HoverButton(radius: 14)).help(title).accessibilityLabel(title)
     }
 }
 
@@ -142,14 +226,11 @@ struct TopLine<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
         HStack(spacing: 10) {
-            if !w.sidebar {
-                IconButton("sidebar.left", "显示侧栏") { w.sidebar = true }
-                    .padding(2).glassPlate(Circle(), interactive: true).padding(.leading, 65)
-            }
+            if !w.sidebar { Color.clear.frame(width: 114, height: 1) }
             content()
         }
         .padding(.horizontal, 17)
-        .frame(height: 60)
+        .frame(height: 54)
     }
 }
 
@@ -170,33 +251,47 @@ struct RootView: View {
                     .padding(.leading, 8).padding(.vertical, 8)
                     .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
             }
-            if let shelf = w.shelf { LibraryView(shelf: shelf).paperPane().padding(.leading, 9) }
-            else if let paper = w.opened {
-                GeometryReader { proxy in
-                    let width = proxy.size.width
-                    let chatWidth = min(width - 448, max(328, (width * ratio).rounded()))
-                    HStack(spacing: 0) {
-                        ChatView().frame(width: chatWidth)
-                        ReaderView(paper: paper, reader: w.reader).id(ObjectIdentifier(w.reader)).paperPane()
-                    }
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(Color.clear).frame(width: 9).contentShape(Rectangle())
-                            .overlay {
-                                Capsule().fill(Color.inkBlue.opacity(hoverDivider || dragStart != nil ? 0.72 : 0))
-                                    .frame(width: 3, height: 48)
+            // Keep the open paper and transcript alive while browsing the library.
+            ZStack {
+                Group {
+                    if let paper = w.opened {
+                        GeometryReader { proxy in
+                            let width = proxy.size.width
+                            let chatWidth = min(width - 448, max(328, (width * ratio).rounded()))
+                            HStack(spacing: 0) {
+                                ChatView().frame(width: chatWidth)
+                                ReaderView(paper: paper, reader: w.reader).id(ObjectIdentifier(w.reader)).paperPane()
                             }
-                            .onHover { inside in
-                                hoverDivider = inside
-                                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(Color.clear).frame(width: 9).contentShape(Rectangle())
+                                    .overlay {
+                                        Capsule().fill(Color.inkBlue.opacity(hoverDivider || dragStart != nil ? 0.72 : 0))
+                                            .frame(width: 3, height: 48)
+                                    }
+                                    .onHover { inside in
+                                        hoverDivider = inside
+                                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                                    }
+                                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { value in
+                                        if dragStart == nil { dragStart = chatWidth }
+                                        ratio = max(328, min(width - 448, (dragStart ?? chatWidth) + value.translation.width)) / width
+                                    }.onEnded { _ in dragStart = nil })
+                                    .offset(x: chatWidth - 5)
                             }
-                            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { value in
-                                if dragStart == nil { dragStart = chatWidth }
-                                ratio = max(328, min(width - 448, (dragStart ?? chatWidth) + value.translation.width)) / width
-                            }.onEnded { _ in dragStart = nil })
-                            .offset(x: chatWidth - 5)
-                    }
+                        }
+                    } else { ChatView() }
                 }
-            } else { ChatView() }
+                .opacity(w.shelf == nil ? 1 : 0)
+                .allowsHitTesting(w.shelf == nil)
+                .accessibilityHidden(w.shelf != nil)
+                .disabled(w.shelf != nil)
+                if let shelf = w.shelf {
+                    LibraryView(shelf: shelf)
+                        .background(Color.sheet)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 7)))
+                }
+            }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: w.shelf != nil)
         }
         .background { WorkspaceBackground() }
         .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: w.sidebar)
@@ -219,10 +314,16 @@ struct RootView: View {
                     .padding(6).allowsHitTesting(false)
             }
         }
+        .focusedSceneValue(workspace)
         .tint(.inkBlue)
         .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $w.settings) { ModelPanel().environment(workspace) }
         .sheet(item: $w.editing) { item in EditPanel(item: item).environment(workspace) }
+        .alert("删除这段对话？", isPresented: Binding(get: { w.removing != nil }, set: { if !$0 { w.removing = nil } }),
+               presenting: w.removing) { conversation in
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) { w.removeChat(conversation.id) }
+        } message: { _ in Text("这段对话会被删除，论文、译文和已创建的分叉会保留。") }
         .alert("AI4Paper", isPresented: Binding(get: { w.error != nil }, set: { if !$0 { w.error = nil } })) {
             Button("知道了", role: .cancel) { w.error = nil }
         } message: { Text(w.error ?? "") }

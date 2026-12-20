@@ -7,14 +7,24 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             TopLine {
-                Text(w.chat.messages.isEmpty ? "新对话" : w.chat.title)
-                    .font(.system(size: 15, weight: .semibold)).lineLimit(1).help(w.chat.title)
+                VStack(alignment: .leading, spacing: 1) {
+                    if let paper = w.project {
+                        Text(paper.title).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .lineLimit(1).help(paper.title)
+                    }
+                    Text((w.chat.archived == true ? "已归档 · " : "") + w.chat.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).help(w.chat.title)
+                }
                 Spacer(minLength: 0)
                 HStack(spacing: 3) {
-                    if w.opened == nil, let paper = w.attachments.first {
+                    if w.opened == nil, let paper = w.project ?? w.attachments.first {
                         IconButton("rectangle.righthalf.inset.filled", "显示原文") { w.show(paper) }
                     }
-                    IconButton("square.and.pencil", "新对话  ⌘N") { w.newChat() }
+                    if w.chat.hasContent {
+                        Menu { ConversationActions(item: w.chat) } label: {
+                            Image(systemName: "ellipsis").frame(width: 24, height: 25)
+                        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("对话操作")
+                    }
+                    IconButton("square.and.pencil", w.project == nil ? "新对话  ⌘N" : "在这篇论文下新建对话  ⇧⌘N") { w.newChat(in: w.project) }
                 }.padding(3).glassPlate(interactive: true)
             }
             Group {
@@ -80,7 +90,7 @@ struct ChatWelcome: View {
     }
     private func suggestion(_ text: String, icon: String, color: Color, prompt: String) -> some View {
         Button {
-            if let paper = w.opened, !w.chat.attachments.contains(paper.id) { w.chat.attachments.append(paper.id) }
+            if let paper = w.opened, !w.chat.attachments.contains(paper.id) { w.show(paper, attach: true) }
             w.chat.draft = prompt
             w.focusComposer += 1
             w.saveSoon()
@@ -103,7 +113,8 @@ struct Transcript: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(w.chat.messages) { message in
                         if message.isAnswer {
-                            AssistantMessage(text: message.text, model: message.model ?? "", sources: message.papers)
+                            AssistantMessage(text: message.text, model: message.model ?? "", sources: message.papers,
+                                             activity: message.activity, branch: { w.branch(w.chat, through: message.id) })
                         } else {
                             VStack(alignment: .trailing, spacing: 7) {
                                 ForEach(message.papers) { ref in
@@ -117,6 +128,13 @@ struct Transcript: View {
                                         }.font(.system(size: 12)).padding(6)
                                     }.buttonStyle(HoverButton())
                                 }
+                                ForEach(message.related ?? [], id: \.self) { id in
+                                    if let chat = w.library.chats.first(where: { $0.id == id }) {
+                                        Button { w.activate(id) } label: {
+                                            Label(chat.title, systemImage: "at").lineLimit(1)
+                                        }.buttonStyle(.link).font(.caption)
+                                    }
+                                }
                                 ForEach(message.quotes) { quote in QuoteRow(quote: quote) }
                                 Text(message.text).font(.system(size: 15)).lineSpacing(4).textSelection(.enabled)
                                     .padding(.horizontal, 14).padding(.vertical, 11)
@@ -125,13 +143,7 @@ struct Transcript: View {
                         }
                     }
                     if let pending = w.reply {
-                        if pending.partial.isEmpty {
-                            HStack(spacing: 10) {
-                                Mark(size: 23)
-                                Text("正在阅读…").foregroundStyle(.secondary)
-                                ProgressView().controlSize(.small)
-                            }
-                        } else { AssistantMessage(text: pending.partial, model: pending.model, streaming: true) }
+                        LiveResponse(pending: pending)
                     } else if w.chat.messages.last?.isAnswer == false {
                         if let reason = w.replyErrors[w.chat.id] {
                             Text(reason).foregroundStyle(.secondary).textSelection(.enabled)
@@ -151,11 +163,58 @@ struct Transcript: View {
     }
 }
 
+struct ActivitySteps: View {
+    let steps: [String]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(steps.indices, id: \.self) { i in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "checkmark").font(.system(size: 9))
+                    Text(steps[i]).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }.font(.system(size: 12)).foregroundStyle(.secondary)
+            .padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct LiveResponse: View {
+    let pending: PendingReply
+    @LocalState private var expanded = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Mark(size: 21)
+                Text(pending.model).font(.system(size: 13, weight: .semibold))
+                Spacer()
+                TimelineView(.periodic(from: pending.started, by: 1)) { timeline in
+                    Text("\(Int(timeline.date.timeIntervalSince(pending.started))) 秒")
+                        .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            DisclosureGroup(isExpanded: $expanded) {
+                ActivitySteps(steps: pending.activity.steps)
+                if !pending.summary.isEmpty {
+                    Text(pending.summary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small)
+                    Text(pending.status).lineLimit(2)
+                }
+            }.font(.system(size: 12)).foregroundStyle(.secondary)
+            if !pending.partial.isEmpty { AnswerBody(text: pending.partial) }
+        }
+    }
+}
+
 struct AssistantMessage: View {
     let text: String
     let model: String
     var sources: [Reference] = []
-    var streaming = false
+    var activity: AnswerActivity?
+    var branch: (() -> Void)?
     @LocalState private var copied = false
     @Environment(Workspace.self) private var w
     var body: some View {
@@ -164,7 +223,8 @@ struct AssistantMessage: View {
                 Mark(size: 21)
                 Text(model).font(.system(size: 13, weight: .semibold))
                 Spacer()
-                if !streaming {
+                if let branch {
+                    IconButton("arrow.triangle.branch", "从这条回答分叉", size: 13, action: branch).foregroundStyle(.secondary)
                     IconButton(copied ? "checkmark" : "doc.on.doc", "复制回答", size: 12) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
@@ -173,8 +233,15 @@ struct AssistantMessage: View {
                     }.foregroundStyle(.secondary)
                 }
             }
+            if let activity {
+                DisclosureGroup {
+                    ActivitySteps(steps: activity.steps)
+                } label: {
+                    Text("处理过程 · \(activity.seconds) 秒")
+                }.font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             AnswerBody(text: text)
-            if !streaming, sources.count == 1, let source = sources.first, let paper = w.library.paper(source.id) {
+            if sources.count == 1, let source = sources.first, let paper = w.library.paper(source.id) {
                 let pages = Set(text.matches(of: #/\[第\s*(\d+)\s*页\]/#).compactMap { Int($0.output.1) }).sorted()
                 if !pages.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -250,8 +317,28 @@ struct Composer: View {
     @Environment(Workspace.self) private var w
     @LocalState private var height: CGFloat = 45
     @LocalState private var focused = false
+    @LocalState private var choosingChat = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if let related = w.chat.related, !related.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(related, id: \.self) { id in
+                            if let item = w.library.chats.first(where: { $0.id == id }) {
+                                HStack(spacing: 4) {
+                                    Label(item.title, systemImage: "at").lineLimit(1).frame(maxWidth: 198)
+                                    IconButton("xmark", "移除会话引用", size: 10) {
+                                        w.chat.related?.removeAll { $0 == id }
+                                        w.saveSoon()
+                                    }
+                                }.padding(.leading, 10).font(.caption).foregroundStyle(Color.inkBlue)
+                                    .background(Color.inkBlue.opacity(0.08), in: Capsule())
+                            }
+                        }
+                    }
+                }.fixedSize(horizontal: false, vertical: true)
+            }
             if !w.attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
@@ -333,7 +420,26 @@ struct Composer: View {
                         Text(w.library.connection.label).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                     }.foregroundStyle(.secondary)
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(maxWidth: 175, alignment: .leading)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(maxWidth: 142, alignment: .leading)
+                Button { choosingChat = true } label: {
+                    Image(systemName: "at").frame(width: 27, height: 28)
+                }.buttonStyle(HoverButton(radius: 14)).foregroundStyle(.secondary)
+                    .accessibilityLabel("引用其他会话").help("引用其他会话，包括已归档会话")
+                    .popover(isPresented: $choosingChat) { ChatChooser().environment(w) }
+                let online = w.chat.online == true
+                Button {
+                    w.chat.online = !online
+                    w.saveSoon()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                        if online { Text("联网").font(.system(size: 11.5, weight: .medium)) }
+                    }.frame(height: 28).padding(.horizontal, 7)
+                        .background(online ? Color.inkBlue.opacity(0.12) : Color.clear, in: Capsule())
+                        .foregroundStyle(online ? Color.inkBlue : .secondary)
+                }.buttonStyle(HoverButton(radius: 14)).fixedSize()
+                    .accessibilityLabel(online ? "关闭联网搜索" : "开启联网搜索")
+                    .help(online ? "已启用联网，可向检索服务发送查询词。点击关闭" : "允许模型按需联网检索，向外部服务发送查询词")
                 Spacer(minLength: 0)
                 let sending = w.reply != nil
                 let canSend = !w.attaching && (!w.chat.draft.trimmed.isEmpty || !w.chat.quotes.isEmpty || !w.attachments.isEmpty)
@@ -350,11 +456,55 @@ struct Composer: View {
         }
         .padding(12)
         .glassPlate(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: Color.inkBlue.opacity(focused ? 0.10 : 0), radius: 12, y: 3)
+        .animation(reduced ? nil : .snappy(duration: 0.2), value: focused)
+        .animation(reduced ? nil : .snappy(duration: 0.22), value: w.chat.attachments)
+        .animation(reduced ? nil : .snappy(duration: 0.22), value: w.chat.quotes.count)
+        .animation(reduced ? nil : .snappy(duration: 0.22), value: w.chat.online)
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(focused ? Color.inkBlue.opacity(0.43) : Color.hairline.opacity(0.6))
                 .allowsHitTesting(false)
         }
+    }
+}
+
+struct ChatChooser: View {
+    @Environment(Workspace.self) private var w
+    @Environment(\.dismiss) private var dismiss
+    @LocalState private var search = ""
+
+    var body: some View {
+        let items = w.library.chats.filter { item in
+            item.id != w.chat.id && !item.messages.isEmpty && item.matches(search.trimmed)
+        }
+        VStack(alignment: .leading, spacing: 9) {
+            TextField("搜索会话，包括已归档", text: $search)
+            if items.isEmpty { Text("没有可引用的会话").foregroundStyle(.secondary) }
+            else {
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(items) { item in
+                            Button {
+                                w.referenceChat(item.id)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Image(systemName: item.archived == true ? "archivebox" : "bubble.left")
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.title).lineLimit(1)
+                                        Text(item.projectID.flatMap(w.library.paper)?.title ?? "其他对话")
+                                            .foregroundStyle(.secondary).lineLimit(1).font(.caption)
+                                    }
+                                    Spacer()
+                                }.padding(6)
+                            }.buttonStyle(HoverButton())
+                        }
+                    }
+                }.frame(height: min(220, CGFloat(items.count * 48)))
+            }
+            Text("仅本轮允许模型读取所选会话的消息和引文。").font(.caption).foregroundStyle(.secondary)
+        }.padding(12).frame(width: 300)
     }
 }
 
@@ -400,13 +550,15 @@ struct QuestionField: NSViewRepresentable {
         }
         if input.focus != focus {
             input.focus = focus
-            DispatchQueue.main.async { input.window?.makeFirstResponder(input) }
+            DispatchQueue.main.async {
+                if input.workspace?.shelf == nil { input.window?.makeFirstResponder(input) }
+            }
         }
     }
 
     final class Input: NSTextView {
         weak var workspace: Workspace?
-        var focus = 0
+        var focus = -1
         var onSize: ((CGFloat) -> Void)?
         var onFocus: ((Bool) -> Void)?
         override func becomeFirstResponder() -> Bool {

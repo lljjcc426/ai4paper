@@ -41,10 +41,10 @@ struct Connection: Codable, Equatable {
     }
 
     func answer(system: String, prompt: String, images: [Data] = [], testKey: String? = nil,
-                update: @escaping (String) async -> Void = { _ in }) async throws -> String {
+                tools: ResearchTools = ResearchTools(), update: @escaping AnswerUpdate = { _ in }) async throws -> String {
         try validate()
         if provider == .chatGPT {
-            return try await Codex.reply(instruction: system, prompt: prompt, model: model.trimmed, images: images)
+            return try await Codex.reply(instruction: system, prompt: prompt, model: model.trimmed, images: images, tools: tools, update: update)
         }
         let token = try testKey ?? KeyStore.read(account)
         if token.isEmpty && provider != .custom { throw ReadingError("请先在「模型设置」填写 \(provider.rawValue) 的 API Key。") }
@@ -69,17 +69,59 @@ struct Connection: Codable, Equatable {
             }
             user["content"] = parts
         }
+        var messages: [JSONObject]
         if claude {
             request.setValue(token, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            payload["messages"] = [user]
+            messages = [user]
             payload["system"] = system
             payload["max_tokens"] = 8192
         } else {
             if !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-            payload["messages"] = [["role": "system", "content": system], user]
+            messages = [["role": "system", "content": system], user]
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let definitions = tools.definitions
+        if !definitions.isEmpty {
+            payload["tools"] = definitions.map { spec -> JSONObject in
+                if claude { return spec.definition(key: "input_schema") }
+                return ["type": "function", "function": spec.definition(key: "parameters")]
+            }
+        }
+        await update(.status("连接 " + label))
+        for round in 0...8 {
+            try Task.checkCancellation()
+            if round == 8 { payload["tools"] = nil }
+            payload["messages"] = messages
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            var reply = try await fetch(request, claude: claude, update: update)
+            let text = try reply.finish()
+            if reply.calls.isEmpty { return text }
+            guard payload["tools"] != nil else { throw ReadingError("模型请求了不可用的工具。") }
+            messages.append(reply.assistantTurn)
+            var results = [JSONObject]()
+            for call in reply.calls {
+                try Task.checkCancellation()
+                let answer: String
+                do {
+                    let args = try call.input()
+                    await update(.status(tools.action(call.name, args)))
+                    answer = try await tools.call(call.name, arguments: args)
+                } catch {
+                    try Task.checkCancellation()
+                    await update(.status("工具未完成 · " + error.localizedDescription))
+                    answer = "Tool error: " + error.localizedDescription
+                }
+                if claude { results.append(["type": "tool_result", "tool_use_id": call.id, "content": answer]) }
+                else { messages.append(["role": "tool", "tool_call_id": call.id, "content": answer]) }
+            }
+            if claude { messages.append(["role": "user", "content": results]) }
+            await update(.text(""))
+            await update(.status("模型正在整理资料"))
+        }
+        throw ReadingError("工具调用次数已用完。")
+    }
+
+    private func fetch(_ request: URLRequest, claude: Bool, update: @escaping AnswerUpdate) async throws -> ModelResponse {
         let (stream, response) = try await URLSession.shared.bytes(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(code) else {
@@ -92,19 +134,35 @@ struct Connection: Codable, Equatable {
             let reason = (object?["error"] as? [String: Any])?["message"] as? String ?? String(detail.prefix(250))
             throw ReadingError("\(provider.rawValue) 返回 \(code)。\(reason)")
         }
+        await update(.status("模型思考中"))
         var reply = ModelResponse(claude: claude)
         var lastUpdate = Date.distantPast
         for try await line in stream.lines {
             try Task.checkCancellation()
             let previous = reply.text.utf8.count
+            let summaries = reply.summary.utf8.count
             try reply.consume(line)
+            if reply.summary.utf8.count != summaries { await update(.summary(reply.summary)) }
             if reply.complete { break }
             if reply.text.utf8.count > previous && Date().timeIntervalSince(lastUpdate) > 0.075 {
                 lastUpdate = Date()
-                await update(reply.text)
+                await update(.text(reply.text))
             }
         }
-        return try reply.finish()
+        return reply
+    }
+}
+
+struct ToolCall {
+    var id = ""
+    var name = ""
+    var arguments = ""
+
+    func input() throws -> JSONObject {
+        guard let args = try JSONSerialization.jsonObject(with: Data(arguments.ifEmpty("{}").utf8)) as? JSONObject else {
+            throw ReadingError("工具参数无效。")
+        }
+        return args
     }
 }
 
@@ -114,6 +172,23 @@ struct ModelResponse {
     private(set) var text = ""
     private(set) var complete = false
     private var document = ""
+    private var fragments = [Int: ToolCall]()
+    private(set) var summary = ""
+    var calls: [ToolCall] { fragments.keys.sorted().compactMap { fragments[$0] } }
+
+    var assistantTurn: JSONObject {
+        if claude {
+            var blocks: [JSONObject] = text.isEmpty ? [] : [["type": "text", "text": text]]
+            for call in calls {
+                blocks.append(["type": "tool_use", "id": call.id, "name": call.name, "input": (try? call.input()) ?? [:]])
+            }
+            return ["role": "assistant", "content": blocks]
+        }
+        let functions = calls.map { call -> JSONObject in
+            ["id": call.id, "type": "function", "function": ["name": call.name, "arguments": call.arguments]]
+        }
+        return ["role": "assistant", "content": text, "tool_calls": functions]
+    }
 
     init(claude: Bool) { self.claude = claude }
 
@@ -133,7 +208,7 @@ struct ModelResponse {
             try decode(document)
             complete = true
         }
-        if text.trimmed.isEmpty { throw ReadingError("服务没有返回文字。请检查模型是否支持当前接口和流式输出。") }
+        if text.trimmed.isEmpty && calls.isEmpty { throw ReadingError("服务没有返回文字。请检查模型是否支持当前接口和流式输出。") }
         guard complete else { throw ReadingError("连接提前中断，回答不完整。请重新发送。") }
         return text.trimmed
     }
@@ -148,12 +223,32 @@ struct ModelResponse {
             let delta = object?["delta"] as? [String: Any]
             let blocks = object?["content"] as? [[String: Any]]
             text += delta?["text"] as? String ?? blocks?.compactMap { $0["text"] as? String }.joined() ?? ""
+            let index = object?["index"] as? Int ?? 0
+            let start = object?["content_block"] as? JSONObject
+            for (i, block) in (blocks ?? [start].compactMap { $0 }).enumerated() where block["type"] as? String == "tool_use" {
+                var call = ToolCall(id: block["id"] as? String ?? "", name: block["name"] as? String ?? "")
+                if let input = block["input"] as? JSONObject, !input.isEmpty {
+                    call.arguments = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
+                }
+                fragments[blocks == nil ? index : i] = call
+            }
+            if let json = delta?["partial_json"] as? String { fragments[index]?.arguments += json }
             reason = (delta?["stop_reason"] ?? object?["stop_reason"]) as? String
             complete = object?["type"] as? String == "message_stop" || reason != nil
         } else {
             let choice = (object?["choices"] as? [[String: Any]])?.first
             let part = (choice?["delta"] ?? choice?["message"]) as? [String: Any]
             text += part?["content"] as? String ?? ""
+            summary += part?["reasoning_summary"] as? String ?? ""
+            for (i, item) in (part?["tool_calls"] as? [JSONObject] ?? []).enumerated() {
+                let index = item["index"] as? Int ?? i
+                var call = fragments[index] ?? ToolCall()
+                if let id = item["id"] as? String { call.id = id }
+                let function = item["function"] as? JSONObject
+                call.name += function?["name"] as? String ?? ""
+                call.arguments += function?["arguments"] as? String ?? ""
+                fragments[index] = call
+            }
             reason = choice?["finish_reason"] as? String
             complete = reason != nil || choice?["message"] != nil
         }
@@ -211,7 +306,8 @@ enum Codex {
     }
 
     // The CLI owns the browser login and tokens. No credentials or prompts in shell arguments.
-    private static func run(_ arguments: [String], input: String = "") async throws -> (Int32, String) {
+    private static func run(_ arguments: [String], input: String = "",
+                            progress: ((JSONObject) async -> Void)? = nil) async throws -> (Int32, String) {
         guard let path else { throw ReadingError("找不到 Codex CLI。请安装 Codex 或在模型设置中选择 API。") }
         let process = Process()
         let inputPipe = Pipe()
@@ -241,7 +337,19 @@ enum Codex {
                 try? inputPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
             }
             let reader = Task.detached {
-                try outputPipe.fileHandleForReading.readToEnd() ?? Data()
+                let stream = outputPipe.fileHandleForReading
+                guard let progress else { return try stream.readToEnd() ?? Data() }
+                var result = Data()
+                for try await line in stream.bytes.lines {
+                    if line.first == "{", let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSONObject {
+                        await progress(event)
+                        if event["type"] as? String == "item.completed",
+                           let item = event["item"] as? JSONObject, item["type"] as? String != "agent_message" { continue }
+                    }
+                    result.append(contentsOf: line.utf8)
+                    result.append(10)
+                }
+                return result
             }
             var iterator = statuses.makeAsyncIterator()
             guard let status = await iterator.next() else { throw CancellationError() }
@@ -263,23 +371,64 @@ enum Codex {
         return code == 0 && text.localizedCaseInsensitiveContains("logged in using ChatGPT")
     }
 
-    static func reply(instruction: String, prompt: String, model: String, images: [Data]) async throws -> String {
+    static func progress(_ event: JSONObject, tools: ResearchTools) -> AnswerEvent? {
+        let kind = event["type"] as? String
+        if kind == "turn.started" { return .status("模型思考中") }
+        guard let item = event["item"] as? JSONObject else { return nil }
+        let finished = kind == "item.completed"
+        switch item["type"] as? String {
+        case "reasoning":
+            if finished, let text = item["text"] as? String, !text.isEmpty { return .summary(text) }
+            return .status("模型思考中")
+        case "web_search":
+            let action = item["action"] as? JSONObject
+            let source = (action?["url"] ?? action?["query"] ?? item["query"]) as? String ?? ""
+            let label = action?["url"] == nil ? "搜索网页" : "阅读网页"
+            return .status(source.isEmpty ? label : label + " · " + source)
+        case "mcp_tool_call":
+            if finished {
+                return .status(item["status"] as? String == "failed" ? "工具调用失败" : "模型正在整理资料")
+            }
+            return .status(tools.action(item["tool"] as? String ?? "", item["arguments"] as? JSONObject ?? [:]))
+        case "agent_message":
+            if finished, let text = item["text"] as? String { return .text(text) }
+            return .status("正在生成回答")
+        default: return nil
+        }
+    }
+
+    static func reply(instruction: String, prompt: String, model: String, images: [Data],
+                      tools: ResearchTools, update: @escaping AnswerUpdate) async throws -> String {
+        await update(.status("连接 ChatGPT"))
         guard try await login() else { throw ReadingError("请在模型设置中使用 ChatGPT 登录 Codex。") }
         var args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
-                    "--sandbox", "read-only", "-c", "web_search=\"disabled\"", "-c", "model_reasoning_effort=\"low\""]
+                    "--sandbox", "read-only", "-c", tools.online && tools.endpoint == nil ? "web_search=\"live\"" : "web_search=\"disabled\"",
+                    "-c", "model_reasoning_effort=\"low\"", "-c", "model_reasoning_summary=\"auto\""]
         for feature in ["shell_tool", "multi_agent", "apps", "plugins", "hooks", "memories", "image_generation"] {
             args += ["--disable", feature]
         }
         if !model.isEmpty { args += ["--model", model] }
         var clips: [URL] = []
         defer { for clip in clips { try? FileManager.default.removeItem(at: clip) } }
+        if !tools.definitions.isEmpty, let executable = Bundle.main.executableURL {
+            let snapshot = FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-\(UUID()).json")
+            try JSONEncoder().encode(tools).write(to: snapshot, options: .atomic)
+            clips.append(snapshot)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            let command = String(decoding: try encoder.encode(executable.path), as: UTF8.self)
+            let arguments = String(decoding: try encoder.encode(["--paper-tools", snapshot.path]), as: UTF8.self)
+            args += ["-c", "mcp_servers.paper={command=\(command),args=\(arguments),tool_timeout_sec=55}"]
+        }
         for image in images {
             let clip = FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-\(UUID()).png")
             try image.write(to: clip, options: .atomic)
             clips.append(clip)
             args += ["--image", clip.path]
         }
-        let (code, output) = try await run(args + ["-"], input: instruction + "\n\n" + prompt)
+        let (code, output) = try await run(args + ["-"], input: instruction + "\n\n" + prompt) { event in
+            if let activity = progress(event, tools: tools) { await update(activity) }
+        }
         var answer = ""
         var reason = ""
         for line in output.split(separator: "\n") {

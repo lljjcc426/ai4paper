@@ -3,30 +3,43 @@ import PDFKit
 
 struct Sidebar: View {
     @Environment(Workspace.self) private var w
-    @LocalState private var removing: Conversation?
+    @LocalState private var archived = false
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     private var papers: [Paper] { w.library.papers.filter { !$0.archived } }
-    private var recent: [Paper] { papers.filter { $0.opened != nil }.sorted { $0.opened! > $1.opened! } }
+    @LocalState private var expanded: Set<UUID> = []
+    @LocalState private var query = ""
+    private var search: String { query.trimmed }
+    private var projects: [Paper] {
+        let ids = Set(w.library.chats.compactMap(\.projectID))
+        return w.library.papers.filter { !$0.archived || ids.contains($0.id) }
+            .sorted { ($0.opened ?? $0.added) > ($1.opened ?? $1.added) }
+    }
+
+    private var groups: [UUID?: [Conversation]] {
+        let items = w.library.chats.filter {
+            $0.hasContent && (archived ? $0.archived == true : $0.archived != true || !search.isEmpty)
+        }.sorted {
+            if ($0.pinned == true) != ($1.pinned == true) { return $0.pinned == true }
+            return $0.updated > $1.updated
+        }
+        return Dictionary(grouping: items, by: \.projectID)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer()
-                IconButton("sidebar.left", "收起侧栏  ⌘\\") { w.sidebar = false }.foregroundStyle(.secondary)
-            }.padding(.trailing, 11).frame(height: 36)
-            HStack(spacing: 8) {
-                Mark(size: 30)
-                Text("AI4Paper").font(.system(size: 20, weight: .bold, design: .rounded))
-            }.padding(.horizontal, 18).padding(.vertical, 13)
-            VStack(spacing: 3) {
-                row("新对话", icon: "square.and.pencil", active: w.shelf == nil && !w.chat.hasContent,
+            HStack(spacing: 7) {
+                Mark(size: 25)
+                Text("AI4Paper").font(.system(size: 17, weight: .bold, design: .rounded))
+            }.padding(.horizontal, 17).padding(.top, 46).padding(.bottom, 11)
+            VStack(spacing: 1) {
+                row("新对话", icon: "square.and.pencil", active: w.shelf == nil && w.opened == nil && !w.chat.hasContent,
                     trailing: "⌘ N") { w.newChat() }
                 row("我的书库", icon: "books.vertical", active: w.shelf == .all, trailing: "\(papers.count)") { w.shelf = .all }
                 row("星标论文", icon: "star", active: w.shelf == .starred) { w.shelf = .starred }
             }.padding(.horizontal, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    section("文件夹", add: true)
+                    section("文件夹", add: !w.library.folders.isEmpty)
                     if w.library.folders.isEmpty {
                         Button { w.editing = .newFolder } label: {
                             Label("新建文件夹", systemImage: "folder.badge.plus")
@@ -49,38 +62,54 @@ struct Sidebar: View {
                                 }
                             }
                     }
-                    if !recent.isEmpty {
-                        section("最近阅读")
-                        ForEach(recent.prefix(5)) { paper in
-                            row(paper.title, icon: "doc.text", active: w.shelf == nil && w.opened?.id == paper.id && w.chat.messages.isEmpty, small: true) {
-                                w.show(paper, attach: true, startNew: true)
-                            }.contextMenu { PaperMenu(paper: paper) }
+                    HStack(spacing: 3) {
+                        Text(archived ? "已归档会话" : "论文项目").font(.system(size: 11.5, weight: .semibold))
+                        Spacer()
+                        IconButton(archived ? "arrow.uturn.backward" : "archivebox", archived ? "返回论文项目" : "已归档会话", size: 12) {
+                            archived.toggle()
+                            query = ""
+                        }
+                    }.foregroundStyle(.secondary).padding(.leading, 11).padding(.top, 10)
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("搜索论文或对话", text: $query).textFieldStyle(.plain)
+                            .onExitCommand { query = "" }
+                        if !query.isEmpty {
+                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除搜索")
+                        }
+                    }.font(.system(size: 12)).padding(.horizontal, 10).frame(height: 29)
+                        .background(.primary.opacity(0.055), in: Capsule()).padding(.bottom, 4)
+                    let groups = self.groups
+                    ForEach(projects) { paper in
+                        let all = groups[paper.id] ?? []
+                        let entries = search.isEmpty || paper.title.localizedCaseInsensitiveContains(search)
+                            ? all : all.filter { $0.matches(search) }
+                        if !entries.isEmpty || (!archived && (search.isEmpty || paper.title.localizedCaseInsensitiveContains(search))) {
+                            projectRow(paper, entries)
                         }
                     }
-                    let threads = w.library.chats.filter { $0.hasContent }.sorted { $0.updated > $1.updated }
-                    if !threads.isEmpty {
-                        section("最近对话")
-                        ForEach(threads) { item in
-                            let fallback = item.attachments.first.flatMap(w.library.paper)?.title ?? "未发送的引用"
-                            row(item.name ?? (item.messages.isEmpty ? String(item.draft.prefix(35)).ifEmpty(fallback) : item.title),
-                                icon: w.replies[item.id] != nil ? "ellipsis.message" : "bubble.left",
-                                active: w.chat.id == item.id && w.shelf == nil && (!item.messages.isEmpty || w.opened == nil), small: true) { w.activate(item.id) }
-                                .contextMenu {
-                                    Button("重命名") { w.editing = .chat(item) }
-                                    Button("删除对话", role: .destructive) { removing = item }.disabled(w.replies[item.id] != nil)
-                                }
-                        }
+                    let general = (groups[nil] ?? []).filter { $0.matches(search) }
+                    if !general.isEmpty {
+                        section("其他对话")
+                        ForEach(general) { item in thread(item) }
+                    } else if archived && groups.isEmpty {
+                        Text("暂无已归档会话").foregroundStyle(.secondary).padding(8)
+                    } else if projects.isEmpty && search.isEmpty {
+                        Text("添加论文后，在这里查看对话").font(.caption).foregroundStyle(.secondary).padding(8)
                     }
                 }.padding(.horizontal, 11).padding(.bottom, 10)
-            }.scrollIndicators(.hidden)
-            VStack(spacing: 3) {
+            }
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0.97), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+            Divider().padding(.horizontal, 16).padding(.vertical, 6)
+            VStack(spacing: 1) {
                 if w.library.papers.contains(where: \.archived) {
-                    row("已归档", icon: "archivebox", active: w.shelf == .archived, small: true) { w.shelf = .archived }
+                    row("已归档论文", icon: "archivebox", active: w.shelf == .archived, small: true) { w.shelf = .archived }
                 }
                 row("阅读示例", icon: "book.pages", active: w.opened?.isExample == true && w.shelf == nil, small: true) {
                     w.show(.example, attach: true, startNew: true)
                 }
-                Divider().padding(.vertical, 6).padding(.horizontal, 8)
                 Button { w.settings = true } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "gearshape").font(.system(size: 15))
@@ -96,11 +125,64 @@ struct Sidebar: View {
             }.padding(.horizontal, 11).padding(.bottom, 13)
         }
         .animation(reducedMotion ? nil : .snappy(duration: 0.2), value: w.shelf)
-        .alert("删除这段对话？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-               presenting: removing) { conversation in
-            Button("取消", role: .cancel) {}
-            Button("删除", role: .destructive) { w.removeChat(conversation.id) }
-        } message: { _ in Text("对话记录会被移除，书库中的论文和译文都将保留。") }
+        .onChange(of: w.chat.projectID, initial: true) {
+            if let id = w.chat.projectID { expanded.insert(id) }
+        }
+        .onChange(of: w.chat.id, initial: true) {
+            archived = w.chat.archived == true
+            if let id = w.chat.projectID { expanded.insert(id) }
+        }
+    }
+
+    private func projectRow(_ paper: Paper, _ threads: [Conversation]) -> some View {
+        let open = expanded.contains(paper.id) || !search.isEmpty || archived
+        let selected = w.chat.projectID == paper.id && w.shelf == nil
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 0) {
+                Button {
+                    withAnimation(reducedMotion ? nil : .snappy(duration: 0.2)) {
+                        if open { expanded.remove(paper.id) } else { expanded.insert(paper.id) }
+                    }
+                } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 19, height: 28)
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel((open ? "收起" : "展开") + paper.title)
+                    .disabled(!search.isEmpty || threads.isEmpty || archived)
+                Button {
+                    expanded.insert(paper.id)
+                    if archived, let first = threads.first { w.activate(first.id) }
+                    else { w.show(paper, attach: true, startNew: true) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: paper.archived ? "archivebox" : "doc.text")
+                        Text(paper.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        if !threads.isEmpty {
+                            Text(String(threads.count)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.font(.system(size: 13, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Color.inkBlue : .primary)
+                        .frame(height: 29).padding(.horizontal, 3)
+                }.buttonStyle(HoverButton()).help(paper.title)
+                IconButton("plus", "新建论文对话 · " + paper.title, size: 11) { w.newChat(in: paper) }
+            }.contextMenu { PaperMenu(paper: paper) }
+            if open && !threads.isEmpty {
+                VStack(spacing: 1) {
+                    ForEach(threads) { item in thread(item) }
+                }.padding(.leading, 7)
+                    .overlay(alignment: .leading) { Color.secondary.opacity(0.19).frame(width: 1) }
+                    .padding(.leading, 10)
+            }
+        }
+    }
+
+    private func thread(_ item: Conversation) -> some View {
+        let icon = w.replies[item.id] != nil ? "ellipsis.message" :
+            item.archived == true ? "archivebox" : item.pinned == true ? "pin.fill" :
+            item.branchedFrom != nil ? "arrow.triangle.branch" : "bubble.left"
+        return row(item.threadName, icon: icon, active: w.chat.id == item.id && w.shelf == nil,
+                   trailing: item.unread == true ? "●" : "", small: true) { w.activate(item.id) }
+            .contextMenu { ConversationActions(item: item) }
     }
 
     private func section(_ text: String, add: Bool = false) -> some View {
@@ -117,18 +199,48 @@ struct Sidebar: View {
             HStack(spacing: 10) {
                 Image(systemName: icon).font(.system(size: small ? 13 : 15, weight: .regular)).frame(width: 18)
                     .symbolVariant(active ? .fill : .none)
-                    .foregroundStyle(active ? Color.inkBlue : small ? Color.secondary : Color.inkBlue)
-                Text(title).font(.system(size: small ? 13 : 14, weight: active ? .semibold : .regular)).lineLimit(1)
+                    .foregroundStyle(active ? Color.inkBlue : small ? Color.secondary : Color.primary)
+                Text(title).font(.system(size: 13, weight: active ? .medium : .regular)).lineLimit(1)
                 Spacer(minLength: 0)
                 if !trailing.isEmpty {
-                    Text(trailing).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Text(trailing).font(.system(size: 11, weight: .medium)).foregroundStyle(trailing == "●" ? Color.inkBlue : Color.secondary)
                 }
             }
-            .padding(.horizontal, 11).frame(height: small ? 33 : 37)
-            .foregroundStyle(active ? Color.inkBlue : Color.primary)
-            .background(active ? Color.inkBlue.opacity(0.125) : Color.clear, in: Capsule())
-        }.buttonStyle(HoverButton(radius: 19)).help(title)
+            .padding(.horizontal, 11).frame(height: small ? 30 : 33)
+            .foregroundStyle(Color.primary)
+            .background(active ? Color.inkBlue.opacity(0.135) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            .animation(reducedMotion ? nil : .easeOut(duration: 0.16), value: active)
+        }.buttonStyle(HoverButton(radius: 10)).help(title)
             .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+struct ConversationActions: View {
+    let item: Conversation
+    @Environment(Workspace.self) private var w
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(item.archived == true ? "取消归档" : "归档", systemImage: "archivebox") { w.archive(item) }
+        Button(item.pinned == true ? "取消置顶" : "置顶", systemImage: "pin") {
+            w.editChat(item.id) { $0.pinned = $0.pinned != true }
+        }
+        Button("重命名", systemImage: "pencil") { w.editing = .chat(item) }
+        Button(item.unread == true ? "标记已读" : "标记未读", systemImage: "circle.fill") {
+            w.editChat(item.id) { $0.unread = $0.unread != true }
+        }
+        Divider()
+        Button("分叉", systemImage: "arrow.triangle.branch") { w.branch(item) }.disabled(item.messages.isEmpty)
+        if w.chat.id != item.id && !item.messages.isEmpty {
+            Button("引用到当前对话", systemImage: "at") { w.referenceChat(item.id) }
+        }
+        Button("在新窗口打开", systemImage: "macwindow.badge.plus") {
+            w.editChat(item.id) { $0.unread = nil }
+            openWindow(id: "conversation", value: item.id)
+        }
+        Divider()
+        Button("删除对话", systemImage: "trash", role: .destructive) { w.removing = item }
+            .disabled(w.replies[item.id] != nil)
     }
 }
 
@@ -142,6 +254,9 @@ struct LibraryView: View {
     @LocalState private var search = ""
     @LocalState private var sort = "最近添加"
     @AppStorage("libraryGrid") private var grid = false
+    @FocusState private var searching: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
     var title: String {
         switch shelf {
         case .all: return "我的书库"
@@ -169,37 +284,57 @@ struct LibraryView: View {
             }
         }
     }
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("标题、作者或文件名", text: $search)
+                .textFieldStyle(.plain).focused($searching).accessibilityLabel("搜索书库")
+                .onExitCommand {
+                    if search.isEmpty { searching = false } else { search = "" }
+                }
+            if !search.isEmpty {
+                Button { search = ""; searching = true } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }.buttonStyle(.plain).accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 11).frame(minWidth: 157, idealWidth: 190, maxWidth: searching ? 266 : 207)
+        .frame(height: 34).glassPlate()
+        .overlay { Capsule().strokeBorder(searching ? Color.accentColor.opacity(0.58) : .clear, lineWidth: 2)
+            .allowsHitTesting(false) }
+        .animation(reduced ? nil : .snappy(duration: 0.23), value: searching)
+        .onChange(of: w.focusLibrarySearch) { searching = true }
+    }
+
     var body: some View {
+        let papers = filtered
         VStack(spacing: 0) {
             TopLine {
                 IconButton("chevron.left", "返回对话") { w.shelf = nil }
                     .padding(3).glassPlate(Circle(), interactive: true)
-                Text(title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
-                Spacer()
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索标题、作者或文件名", text: $search).textFieldStyle(.plain)
-                    if !search.isEmpty {
-                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
-                    }
-                }.frame(width: 216).padding(.horizontal, 10).frame(height: 31)
-                    .glassPlate()
-                GlassAction(text: "导入 PDF", icon: "plus", prominent: true) { w.selectFiles(attach: false) }
-            }
-            HStack(spacing: 12) {
-                Text("\(filtered.count) 篇论文").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                Spacer()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text("\(papers.count) 篇论文").font(.caption).foregroundStyle(.secondary)
+                        .monospacedDigit().contentTransition(.numericText())
+                }.frame(minWidth: 62, alignment: .leading)
+                Spacer(minLength: 0)
                 Menu {
                     Picker("排序", selection: $sort) {
                         ForEach(["最近添加", "最近阅读", "标题", "文件名"], id: \.self) { Text($0) }
                     }
-                } label: { Label(sort, systemImage: "arrow.up.arrow.down") }.menuStyle(.borderlessButton).fixedSize()
-                Picker("书库视图", selection: $grid) {
-                    Image(systemName: "list.bullet").accessibilityLabel("列表视图").tag(false)
-                    Image(systemName: "square.grid.2x2").accessibilityLabel("封面视图").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 82)
-            }.padding(.horizontal, 25).padding(.bottom, 10).padding(.top, 3)
-            if filtered.isEmpty {
+                } label: {
+                    Label(sort, systemImage: "arrow.up.arrow.down").font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                }.menuStyle(.borderlessButton).fixedSize()
+                    .padding(.horizontal, 10).frame(height: 34).glassPlate().help("排序")
+                GlassSegments(items: [.init("列表视图", symbol: "list.bullet"), .init("封面视图", symbol: "square.grid.2x2")],
+                              index: grid ? 1 : 0, width: 35) { grid = $0 == 1 }
+                searchBar
+                GlassAction(text: "导入 PDF", icon: "plus", prominent: true) { w.selectFiles(attach: false) }
+                    .fixedSize()
+            }
+            Divider().opacity(0.6)
+            if papers.isEmpty {
                 VStack(spacing: 14) {
                     Spacer()
                     Image(systemName: search.isEmpty ? "books.vertical" : "magnifyingglass")
@@ -218,10 +353,11 @@ struct LibraryView: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(grid ? .adaptive(minimum: 198, maximum: 286) : .flexible(), spacing: 20)], spacing: grid ? 26 : 0) {
-                        ForEach(filtered) { paper in
+                        ForEach(papers) { paper in
                             LibraryItem(paper: paper, grid: grid)
                         }
-                    }.padding(.horizontal, 26).padding(.bottom, 32)
+                    }.padding(.horizontal, 18).padding(.top, grid ? 12 : 3).padding(.bottom, 24)
+                        .animation(reduced ? nil : .snappy(duration: 0.28), value: grid)
                 }
             }
         }
@@ -234,6 +370,7 @@ struct PaperMenu: View {
     @Environment(Workspace.self) private var w
     let paper: Paper
     var body: some View {
+        Button("新建论文对话") { w.newChat(in: paper) }
         Button("打开论文") { w.show(paper, attach: true, startNew: true) }
         Button("添加到当前对话") { w.show(paper, attach: true) }
         Button(paper.starred ? "取消星标" : "添加星标") { w.updatePaper(paper.id) { $0.starred.toggle() } }
@@ -255,11 +392,13 @@ struct LibraryItem: View {
     let paper: Paper
     let grid: Bool
     @LocalState private var thumb: NSImage?
+    @LocalState private var hover = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             if grid {
                 Button { open() } label: {
-                    preview.frame(height: 199).padding(.vertical, 14).frame(maxWidth: .infinity)
+                    preview.frame(height: 193).scaleEffect(hover && !reduced ? 1.03 : 1).padding(.vertical, 14).frame(maxWidth: .infinity)
                         .background(LinearGradient(colors: [Color.inkBlue.opacity(0.045),Color.rail], startPoint: .topLeading, endPoint: .bottomTrailing),
                                     in: RoundedRectangle(cornerRadius: 16))
                 }.buttonStyle(.plain)
@@ -281,13 +420,13 @@ struct LibraryItem: View {
                         }
                         Spacer(minLength: 0)
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).help(paper.title)
                 if !grid {
                     IconButton("plus.bubble", "添加到当前对话") { w.show(paper, attach: true) }
                     IconButton(paper.starred ? "star.fill" : "star", "切换星标") { w.updatePaper(paper.id) { $0.starred.toggle() } }
                         .foregroundStyle(paper.starred ? Color.orange : Color.secondary)
                 }
-                Menu { PaperMenu(paper: paper) } label: { Image(systemName: "ellipsis").frame(width: 22, height: 26) }
+                Menu { PaperMenu(paper: paper) } label: { Image(systemName: "ellipsis").frame(width: 26, height: 28).accessibilityLabel("论文操作") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
             HStack(spacing: grid ? 3 : 12) {
@@ -302,8 +441,13 @@ struct LibraryItem: View {
                 }
                 Spacer(minLength: 0)
             }.padding(.leading, grid ? 0 : 67)
-            if !grid { Divider().offset(y: 9) }
-        }.padding(.horizontal, 7).padding(.vertical, 10)
+        }.padding(.horizontal, 9).padding(.vertical, 10)
+            .background(hover && !grid ? Color.primary.opacity(0.045) : .clear, in: RoundedRectangle(cornerRadius: 13))
+            .onHover { hover = $0 }
+            .animation(reduced ? nil : .easeOut(duration: 0.16), value: hover)
+            .overlay(alignment: .bottom) {
+                if !grid && !hover { Divider().padding(.leading, 75).opacity(0.6) }
+            }
             .contextMenu { PaperMenu(paper: paper) }
             .task(id: paper.id) {
                 let url = w.files.url(paper.id)
