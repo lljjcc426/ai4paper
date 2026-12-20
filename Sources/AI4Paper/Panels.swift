@@ -92,12 +92,13 @@ struct ModelPanel: View {
                             }
                             .foregroundStyle(selected ? Color.inkBlue : Color.primary)
                             .padding(.horizontal, 11).frame(height: 35)
-                            .background(selected ? Color.inkBlue.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                        }.buttonStyle(HoverButton()).disabled(action != nil)
+                            .background(selected ? Color.inkBlue.opacity(0.12) : Color.clear, in: Capsule())
+                        }.buttonStyle(HoverButton(radius: 18)).disabled(action != nil)
                     }
                     Spacer()
-                }.padding(13).frame(width: 184).background(Color.rail)
-                Divider()
+                }.padding(9).frame(width: 179)
+                    .glassPlate(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                    .padding(.leading, 10).padding(.vertical, 10)
                 VStack(alignment: .leading, spacing: 14) {
                     if connection.provider == .chatGPT {
                         Text("使用 ChatGPT 订阅").font(.system(size: 17, weight: .semibold))

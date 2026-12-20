@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+:root{color-scheme:light dark;--ink:#202126;--accent:#365dcc;--quiet:#737788;--rule:#81869935}
+@media(prefers-color-scheme:dark){:root{--ink:#efeff4;--accent:#9bb8ff;--quiet:#b4b7c1}}
+*{box-sizing:border-box}
+html,body{margin:0;background:transparent;overflow:hidden}
+body{font:15px/1.64 -apple-system,'PingFang SC',sans-serif;color:var(--ink);overflow-wrap:anywhere;user-select:text}
+main{display:flow-root;padding-block:1px}
+main>:first-child{margin-top:0}main>:last-child{margin-bottom:0}
+p,ul,ol,blockquote,pre,table{margin:0 0 .72em}
+li>p:last-child{margin-bottom:0}
+li+li{margin-top:.32em}ul,ol{padding-left:1.45em}li::marker{color:var(--quiet)}
+h1,h2,h3,h4,h5,h6{margin:1em 0 .42em;font-size:1.05em;line-height:1.4}h1,h2{font-size:1.14em}
+strong{font-weight:600}a{color:var(--accent);text-underline-offset:3px}
+blockquote{padding-left:.8em;border-left:3px solid var(--rule);color:var(--quiet)}
+hr{border:0;border-top:1px solid var(--rule)}
+pre,code{font:13px/1.6 ui-monospace,monospace;background:#868b9919;border-radius:5px;padding:2px 4px}
+pre{padding:10px 12px;border-radius:10px;overflow:auto}pre code{padding:0;background:none}
+table{display:block;overflow:auto;border-collapse:collapse;font-size:.92em}
+th,td{text-align:left;padding:.32em .65em;border:1px solid var(--rule)}
+math{font:1.06em 'STIX Two Math','STIXGeneral',math}
+mtd{padding-block:.32em}
+mtable[columnalign="right left"]>mtr>mtd:first-child{text-align:right;padding-right:0}
+mtable[columnalign="right left"]>mtr>mtd+mtd{text-align:left;padding-left:0}
+munderover{margin-inline:.12em}
+.tex{display:inline-block;max-width:100%;vertical-align:middle;overflow-x:auto;overscroll-behavior-x:contain}
+.display{display:block;overflow-x:auto;padding:.46em .12em;margin:.36em 0 .55em;overscroll-behavior-x:contain}
+.display math{display:block;width:max-content;margin:auto;font-size:1.2em}
+.tex .katex{display:block;width:max-content;margin-inline:auto}
+.tex:not(.display) .katex{padding:2px 1px}
+.tex.error{font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+::selection{background:#9ea9ff66}
+</style></head>
+<body><main></main>
+<script>
+const answer=document.querySelector('main')
+const md=markdownit({html:false,breaks:true}).disable('image')
+const delimiters={'\\(':'\\)','\\[':'\\]','$$':'$$','$':'$'}
+// Claim math before Markdown can consume escapes, underscores or asterisks.
+// Code spans remain literal. Real math fences are handled separately below.
+md.inline.ruler.before('escape','math',(state,silent)=>{
+  const {src,pos}=state
+  const open=delimiters[src.slice(pos,pos+2)]?src.slice(pos,pos+2):src[pos]
+  const close=delimiters[open]
+  if(!close)return false
+  const start=pos+open.length
+  if(open==='$' && /\s/.test(src[start]))return false
+  let end=src.indexOf(close,start)
+  while(end>=0 && src[end-1]==='\\')end=src.indexOf(close,end+close.length)
+  if(end<=start || end+close.length>state.posMax)return false
+  const value=src.slice(start,end)
+  if(open==='$' && (/\n|\s$/.test(value) || /\d/.test(src[end+1])))return false
+  if(!silent){
+    const token=state.push('math','',0)
+    token.content=value.trim()
+    token.block=open==='\\['||open==='$$'
+  }
+  state.pos=end+close.length
+  return true
+})
+function formula(value,display){
+  return '<span class="tex'+(display?' display':'')+'">'+md.utils.escapeHtml(value)+'</span>'
+}
+md.renderer.rules.math=(tokens,i)=>formula(tokens[i].content,tokens[i].block)
+const codeFence=md.renderer.rules.fence
+md.renderer.rules.fence=(tokens,i,...args)=>/^(math|latex|tex)$/i.test(tokens[i].info.trim())
+  ?formula(tokens[i].content.trim(),true):codeFence(tokens,i,...args)
+
+function fit(){
+  for(const el of answer.querySelectorAll('.display math')){
+    el.style.fontSize=''
+    const width=el.closest('.display').clientWidth-8,natural=el.getBoundingClientRect().width
+    if(width>0 && natural>width)el.style.fontSize=Math.max(14,18*width/natural)+'px'
+  }
+}
+function render(source){
+  answer.innerHTML=md.render(source)
+  for(const el of answer.querySelectorAll('.tex')){
+    const value=el.textContent
+    try{
+      katex.render(value,el,{output:'mathml',displayMode:el.classList.contains('display'),trust:false,maxSize:20,strict:'ignore'})
+      el.querySelector('annotation')?.remove()
+      el.dataset.notation=value
+    }catch{
+      el.classList.add('error')
+      el.textContent=value
+    }
+  }
+  fit()
+}
+window.addEventListener('resize',fit)
+new ResizeObserver(()=>{
+  window.webkit.messageHandlers.answer.postMessage(Math.ceil(answer.getBoundingClientRect().height))
+}).observe(answer)
+document.addEventListener('copy',event=>{
+  const selection=getSelection()
+  if(selection.isCollapsed)return
+  const range=selection.getRangeAt(0)
+  const host=range.startContainer.parentElement?.closest('[data-notation]')
+  if(host?.contains(range.endContainer) && host.textContent===range.toString()){
+    event.clipboardData.setData('text/plain',host.dataset.notation)
+    event.preventDefault()
+  }
+})
+</script></body></html>

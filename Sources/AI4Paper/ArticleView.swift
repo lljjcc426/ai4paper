@@ -44,8 +44,7 @@ struct ArticleView: NSViewRepresentable {
         web.navigationDelegate = coordinator
         reader.article = web
         do {
-            let math = try String(contentsOf: Assets.url("katex.min.js"), encoding: .utf8)
-            config.userContentController.addUserScript(WKUserScript(source: math, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            config.userContentController.addUserScript(try Typesetting.math.get())
             let template = try String(contentsOf: Assets.url("Article.html"), encoding: .utf8)
             web.loadHTMLString(template, baseURL: nil)
         } catch { workspace.error = error.localizedDescription }
@@ -121,6 +120,8 @@ struct ArticleView: NSViewRepresentable {
                 quote.paragraph = i
                 if let latex = block.visual?.latex {
                     quote.text = latex
+                    quote.equation = latex
+                    quote.equationNumber = block.equationNumber
                 }
             }
             switch action {

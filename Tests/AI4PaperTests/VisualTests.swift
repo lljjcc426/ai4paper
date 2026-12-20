@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WebKit
+import SwiftUI
 @testable import AI4Paper
 
 @Test func mergedHeadersAndCellsKeepMeasurementPrecision() {
@@ -117,6 +118,7 @@ import WebKit
           const payload=new DataTransfer()
           target.dispatchEvent(new DragEvent('dragstart',{dataTransfer:payload,bubbles:true}))
           target.dispatchEvent(new DragEvent('dragend',{bubbles:true}))
+          if(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)!==hit)return 'cannot retry drag'
           return payload.getData('text/plain')
         }
         const rows=document.querySelectorAll('.expression math')[1]
@@ -128,6 +130,37 @@ import WebKit
           sweep(rows,alpha.left,alpha.right,alpha.top+alpha.height/2)]
         """)
     #expect(drags as? [String] == [aligned, "x_{i}", "α"])
+}
+
+@MainActor @Test func chatRendersMixedMarkdownAndMathInANarrowColumn() async throws {
+    let source = #"""
+    **权重** \(\alpha\) 与 $x_i$，保留 `$literal$`。
+    \[
+    \mathcal{L}=\mathcal{L}_{\mathrm{MTP}}+\alpha\mathcal{L}_{\mathrm{NTP}}
+    \]
+
+    $$\frac{1}{N^2-N}\sum_{i=1}^N\sum_{\substack{j=1\\j\ne i}}^N(R_{ij}-R'_{ij})^2$$
+
+    <img src="https://example.org/image">
+    """#
+    var measured: CGFloat = 0
+    let view = AnswerView(text: source, height: Binding(get: { measured }, set: { measured = $0 }),
+                          failed: .constant(false))
+    let coordinator = view.makeCoordinator()
+    let web = view.makeDocument(coordinator)
+    defer { AnswerView.dismantleNSView(web, coordinator: coordinator) }
+    web.setFrameSize(NSSize(width: 301, height: 24))
+    for _ in 0..<150 where measured == 0 { try await Task.sleep(for: .milliseconds(20)) }
+    let stats = try await web.evaluateJavaScript("""
+        [document.querySelectorAll('math').length, document.querySelectorAll('strong').length,
+         document.querySelector('.display').querySelectorAll('msub').length,
+         document.querySelectorAll('msubsup').length,document.querySelectorAll('mfrac').length,
+         document.querySelectorAll('mtr').length,
+         document.querySelectorAll('img').length, document.querySelector('code')?.textContent,
+         document.documentElement.scrollWidth].join('|')
+        """)
+    #expect(measured > 100)
+    #expect(stats as? String == "4|1|2|1|1|2|0|$literal$|301")
 }
 
 @Test func authorFootnotesStayOutsideMathContinuations() {

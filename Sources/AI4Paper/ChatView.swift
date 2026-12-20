@@ -8,19 +8,25 @@ struct ChatView: View {
         VStack(spacing: 0) {
             TopLine {
                 Text(w.chat.messages.isEmpty ? "新对话" : w.chat.title)
-                    .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    .font(.system(size: 15, weight: .semibold)).lineLimit(1).help(w.chat.title)
                 Spacer(minLength: 0)
-                if w.opened == nil, let paper = w.attachments.first {
-                    IconButton("rectangle.righthalf.inset.filled", "显示原文") { w.show(paper) }
-                }
-                IconButton("square.and.pencil", "新对话  ⌘N") { w.newChat() }
+                HStack(spacing: 3) {
+                    if w.opened == nil, let paper = w.attachments.first {
+                        IconButton("rectangle.righthalf.inset.filled", "显示原文") { w.show(paper) }
+                    }
+                    IconButton("square.and.pencil", "新对话  ⌘N") { w.newChat() }
+                }.padding(3).glassPlate(interactive: true)
             }
-            if w.chat.messages.isEmpty { ChatWelcome() }
-            else { Transcript().id(w.chat.id) }
-            Composer().id(w.chat.id).frame(maxWidth: 780).padding(.horizontal, 17).padding(.bottom, 17)
+            Group {
+                if w.chat.messages.isEmpty { ChatWelcome() }
+                else { Transcript().id(w.chat.id) }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Composer().id(w.chat.id).frame(maxWidth: 760).padding(.horizontal, 15).padding(.bottom, 16)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.sheet)
+        .contentShape(Rectangle())
         .onDrop(of: [.paperQuote, .fileURL, .plainText], isTargeted: $dropping) { providers in
             if w.dropFiles(providers, attach: true) { return true }
             guard let item = providers.first else { return false }
@@ -43,25 +49,27 @@ struct ChatWelcome: View {
         ViewThatFits(in: .vertical) {
             VStack(spacing: 0) {
                 Spacer()
-                Mark(size: hasPaper ? 55 : 68).padding(.bottom, 17)
+                Mark(size: hasPaper ? 50 : 64).shadow(color: Color.inkBlue.opacity(0.14), radius: 10, y: 5)
+                    .padding(.bottom, 14)
                 Text(hasPaper ? "想先了解哪一部分？" : "今天想读什么？")
                     .font(.system(size: hasPaper ? 22 : 26, weight: .semibold))
-                Text(w.opened != nil ? "选中右侧文字，拖到对话中提问" : hasPaper ? "点击附件可重新打开原文" : "拖入 PDF，或从书库挑选一篇论文")
+                Text(w.opened != nil ? "划选右侧文字或公式，拖到这里提问" : hasPaper ? "点击附件可重新打开原文" : "拖入 PDF，或从书库挑选一篇论文")
                     .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 9)
                 if hasPaper {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 2) {
                         suggestion("概括论文的核心观点", icon: "text.alignleft", color: .inkBlue,
                                    prompt: "这篇文章要解决什么问题？请用通俗的语言概括核心观点，并标出依据所在的页码。")
                         suggestion("逐步讲解研究方法", icon: "square.3.layers.3d", color: .teal,
                                    prompt: "请一步一步解释文章的方法。用一个简单例子讲清楚输入、过程和结果。")
                         suggestion("分析结论和局限", icon: "scope", color: .orange,
                                    prompt: "文中的证据能支持哪些结论？有哪些限制和没被验证的推断？请结合原文说明。")
-                    }.frame(maxWidth: 305).padding(.top, 29)
+                    }.padding(5).frame(maxWidth: 307)
+                        .glassPlate(RoundedRectangle(cornerRadius: 21, style: .continuous)).padding(.top, 24)
                 } else {
                     HStack(spacing: 10) {
-                        Button { w.selectFiles() } label: { ActionLabel(text: "添加 PDF", icon: "paperclip", strong: true) }
-                        Button { w.shelf = .all } label: { ActionLabel(text: "从书库选择", icon: "books.vertical") }
-                    }.buttonStyle(.plain).padding(.top, 24)
+                        GlassAction(text: "添加 PDF", icon: "paperclip", prominent: true) { w.selectFiles() }
+                        GlassAction(text: "从书库选择", icon: "books.vertical") { w.shelf = .all }
+                    }.glassControls().padding(.top, 24)
                 }
                 Spacer()
                 Spacer().frame(height: 20)
@@ -83,8 +91,7 @@ struct ChatWelcome: View {
                 Spacer()
                 Image(systemName: "arrow.up.left").font(.system(size: 12)).foregroundStyle(.tertiary)
             }.padding(.horizontal, 14).frame(height: 43)
-                .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(Color.hairline) }
-        }.buttonStyle(HoverButton(radius: 11))
+        }.buttonStyle(HoverButton(radius: 16))
     }
 }
 
@@ -93,7 +100,7 @@ struct Transcript: View {
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(w.chat.messages) { message in
                         if message.isAnswer {
                             AssistantMessage(text: message.text, model: message.model ?? "", sources: message.papers)
@@ -114,7 +121,7 @@ struct Transcript: View {
                                 Text(message.text).font(.system(size: 15)).lineSpacing(4).textSelection(.enabled)
                                     .padding(.horizontal, 14).padding(.vertical, 11)
                                     .background(Color.inkBlue.opacity(0.092), in: RoundedRectangle(cornerRadius: 15))
-                            }.padding(.leading, 23).frame(maxWidth: .infinity, alignment: .trailing)
+                            }.padding(.leading, 13).frame(maxWidth: .infinity, alignment: .trailing)
                         }
                     }
                     if let pending = w.reply {
@@ -133,9 +140,10 @@ struct Transcript: View {
                             .buttonStyle(.plain).disabled(w.attaching)
                     }
                     Color.clear.frame(height: 1).id("end")
-                }.frame(maxWidth: 755, alignment: .leading).padding(.horizontal, 23).padding(.top, 22)
+                }.frame(maxWidth: 746, alignment: .leading).padding(.horizontal, 21).padding(.top, 10)
                     .frame(maxWidth: .infinity)
             }
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onAppear { scroll.scrollTo("end") }
             .onChange(of: w.chat.messages.count) { scroll.scrollTo("end") }
             .onChange(of: w.reply?.partial) { scroll.scrollTo("end") }
@@ -153,7 +161,7 @@ struct AssistantMessage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                Mark(size: 23)
+                Mark(size: 21)
                 Text(model).font(.system(size: 13, weight: .semibold))
                 Spacer()
                 if !streaming {
@@ -165,10 +173,7 @@ struct AssistantMessage: View {
                     }.foregroundStyle(.secondary)
                 }
             }
-            let formatted = text.replacingOccurrences(of: #"(?m)^#{1,5} (.+)$"#, with: "**$1**", options: .regularExpression)
-            Text((try? AttributedString(markdown: formatted, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-                 ?? AttributedString(text))
-                .font(.system(size: 15)).lineSpacing(5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            AnswerBody(text: text)
             if !streaming, sources.count == 1, let source = sources.first, let paper = w.library.paper(source.id) {
                 let pages = Set(text.matches(of: #/\[第\s*(\d+)\s*页\]/#).compactMap { Int($0.output.1) }).sorted()
                 if !pages.isEmpty {
@@ -190,28 +195,52 @@ struct QuoteRow: View {
     var remove: (() -> Void)?
     @Environment(Workspace.self) private var w
     @LocalState private var preview: NSImage?
+    // A saved citation can predate equation metadata. Resolve it against the
+    // original crop without changing the message or reading another document.
+    private var sourceBlock: Paragraph? {
+        guard quote.equation == nil, let box = quote.imageBox, quote.paragraph != nil,
+              w.reader.paperID == quote.paperID, w.reader.pages.indices.contains(quote.page-1) else { return nil }
+        return w.reader.pages[quote.page-1].first { $0.role == .formula && $0.box == box }
+    }
     var body: some View {
+        let original = sourceBlock
+        let equation = quote.equation ?? original?.visual?.latex
+        let number = quote.equationNumber ?? original?.equationNumber
         HStack(spacing: 6) {
             Button { w.goTo(quote) } label: {
                 HStack(spacing: 9) {
                     RoundedRectangle(cornerRadius: 2).fill(Color.inkBlue).frame(width: 3)
-                    if let preview { Image(nsImage: preview).resizable().scaledToFit().frame(width: 60, height: 39) }
+                    if let preview, equation == nil {
+                        Image(nsImage: preview).resizable().scaledToFit().frame(width: 60, height: 39)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(quote.location).foregroundStyle(Color.inkBlue).fixedSize()
+                            if let number { Text("公式 (\(number))").foregroundStyle(Color.inkBlue).fixedSize() }
                             Text(quote.title).lineLimit(1).foregroundStyle(.secondary)
                         }.font(.system(size: 11, weight: .medium))
-                        Text(quote.text.oneLine).lineLimit(2).font(.system(size: 12)).multilineTextAlignment(.leading)
+                        if equation == quote.text, let preview {
+                            Image(nsImage: preview).resizable().interpolation(.high).scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: remove == nil ? 54 : 32, alignment: .leading)
+                        } else {
+                            Text(quote.text.oneLine).lineLimit(2)
+                                .font(equation != nil && quote.text.count == 1 ? .system(size: 20, design: .serif) : .system(size: 12))
+                                .multilineTextAlignment(.leading)
+                        }
                     }
                     Spacer(minLength: 0)
-                }.padding(8)
-            }.buttonStyle(HoverButton()).help(quote.text)
+                }.padding(9)
+            }.buttonStyle(HoverButton(radius: 13)).help(quote.text)
+                .accessibilityLabel("\(quote.location)、\(quote.title)、\(quote.text.oneLine)")
             if let remove { IconButton("xmark", "移除引用", size: 10, action: remove) }
-        }.background(Color.rail, in: RoundedRectangle(cornerRadius: 8))
+        }.fixedSize(horizontal: false, vertical: true)
+            .background(Color.inkBlue.opacity(0.055), in: RoundedRectangle(cornerRadius: 13))
+            .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(Color.inkBlue.opacity(0.12)).allowsHitTesting(false) }
             .task(id: quote.id) {
                 guard quote.imageBox != nil else { return }
                 let files = w.files
-                let png = await Task.detached { try? files.image(for: quote, maxEdge: 175) }.value
+                let edge: CGFloat = equation == quote.text ? 960 : 540
+                let png = await Task.detached { try? files.image(for: quote, maxEdge: edge) }.value
                 preview = png.flatMap(NSImage.init(data:))
             }
     }
@@ -242,7 +271,7 @@ struct Composer: View {
                                     w.chat.attachments.removeAll { $0 == paper.id }
                                     w.save()
                                 }.foregroundStyle(.secondary)
-                            }.background(Color.rail, in: RoundedRectangle(cornerRadius: 9))
+                            }.background(Color.inkBlue.opacity(0.075), in: RoundedRectangle(cornerRadius: 12))
                         }
                     }
                 }.fixedSize(horizontal: false, vertical: true)
@@ -257,7 +286,7 @@ struct Composer: View {
                             }
                         }
                     }
-                }.frame(height: min(134, CGFloat(w.chat.quotes.count) * 67))
+                }.frame(height: min(150, CGFloat(w.chat.quotes.count) * 75))
             }
             ZStack(alignment: .topLeading) {
                 if w.chat.draft.isEmpty {
@@ -312,16 +341,20 @@ struct Composer: View {
                     if sending { w.reply?.task?.cancel() } else { w.send() }
                 } label: {
                     Image(systemName: sending ? "stop.fill" : "arrow.up").font(.system(size: sending ? 12 : 16, weight: .semibold))
-                        .foregroundStyle(.white).frame(width: 31, height: 31)
+                        .contentTransition(.symbolEffect(.replace))
+                        .foregroundStyle(.white).frame(width: 33, height: 33)
                         .background(canSend || sending ? Color.inkBlue : Color.secondary.opacity(0.4), in: Circle())
                 }.buttonStyle(.plain).disabled(!canSend && !sending)
                     .help(sending ? "停止生成" : "发送  ↩︎    换行  ⇧↩︎").accessibilityLabel(sending ? "停止生成" : "发送")
             }
         }
         .padding(12)
-        .background(Color.sheet, in: RoundedRectangle(cornerRadius: 19))
-        .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(focused ? Color.inkBlue.opacity(0.58) : Color.primary.opacity(0.16)) }
-        .shadow(color: Color.black.opacity(0.065), radius: 9, y: 3)
+        .glassPlate(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(focused ? Color.inkBlue.opacity(0.43) : Color.hairline.opacity(0.6))
+                .allowsHitTesting(false)
+        }
     }
 }
 

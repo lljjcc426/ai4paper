@@ -1,8 +1,6 @@
 import SwiftUI
 import WebKit
 
-private extension Color { static let flowAccent = Color(red: 0.39, green: 0.34, blue: 0.91) }
-
 struct ReaderView: View {
     let paper: Paper
     @Bindable var reader: ReaderState
@@ -13,38 +11,59 @@ struct ReaderView: View {
     @LocalState private var appearance = false
     @LocalState private var number = ""
     @FocusState private var focusSearch: Bool
+    @Namespace private var modeLens
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
-                Image(systemName: "doc.richtext").font(.system(size: 16)).foregroundStyle(.red.opacity(0.8))
+                Image(systemName: "doc.richtext").font(.system(size: 15)).foregroundStyle(.secondary)
                 Text(paper.title).lineLimit(1).font(.system(size: 14, weight: .medium)).help(paper.title)
                 if paper.isExample {
                     Text("示例").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.inkBlue)
                         .padding(.horizontal, 7).padding(.vertical, 3).background(Color.inkBlue.opacity(0.095), in: Capsule())
                 }
                 Spacer(minLength: 0)
-                if !paper.isExample {
-                    IconButton(paper.starred ? "star.fill" : "star", "切换星标") { w.updatePaper(paper.id) { $0.starred.toggle() } }
-                        .foregroundStyle(paper.starred ? Color.orange : Color.secondary)
+                if reader.bilingual {
+                    Text("\(reader.page) / \(reader.count)").monospacedDigit().font(.caption)
+                        .foregroundStyle(.secondary).fixedSize().accessibilityLabel("第 \(reader.page) 页，共 \(reader.count) 页")
                 }
-                Menu {
-                    Button("添加到对话") { w.show(paper, attach: true) }.disabled(w.chat.attachments.contains(paper.id))
+                HStack(spacing: 3) {
                     if !paper.isExample {
-                        Divider()
-                        PaperMenu(paper: paper)
+                        IconButton(paper.starred ? "star.fill" : "star", "切换星标") { w.updatePaper(paper.id) { $0.starred.toggle() } }
+                            .foregroundStyle(paper.starred ? Color.orange : Color.secondary)
                     }
-                    Button("用预览打开") { NSWorkspace.shared.open([w.files.url(paper.id)], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Preview.app"), configuration: .init()) }
-                } label: { Image(systemName: "ellipsis").frame(width: 23, height: 26) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                IconButton("xmark", "收起原文", size: 12) { w.closeReader() }
-            }.padding(.horizontal, 15).frame(height: 54)
-            Color.hairline.frame(height: 1)
-            if reader.bilingual { articleBar }
-            else {
-                controls
-                if reader.searchOpen { searchBar }
-            }
+                    Menu {
+                        Button("添加到对话") { w.show(paper, attach: true) }.disabled(w.chat.attachments.contains(paper.id))
+                        if !paper.isExample {
+                            Divider()
+                            PaperMenu(paper: paper)
+                        }
+                        Button("用预览打开") { NSWorkspace.shared.open([w.files.url(paper.id)], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Preview.app"), configuration: .init()) }
+                    } label: { Image(systemName: "ellipsis").frame(width: 23, height: 26) }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    IconButton("xmark", "收起原文", size: 12) { w.closeReader() }
+                }.padding(.horizontal, 5).padding(.vertical, 2).glassPlate()
+            }.padding(.horizontal, 16).frame(height: 50)
+            HStack(spacing: 7) {
+                modePicker
+                Spacer(minLength: 0)
+                if reader.bilingual {
+                    ViewThatFits(in: .horizontal) {
+                        articleTools(.full)
+                        articleTools(.menus)
+                        articleTools(.icons)
+                    }
+                } else { controls }
+            }.glassControls().frame(height: 34).padding(.horizontal, 13).padding(.bottom, 10)
+            if reader.bilingual && w.translating == paper.id {
+                HStack(spacing: 9) {
+                    ProgressView().controlSize(.small)
+                    Text(w.translationProgress).font(.system(size: 12))
+                    Spacer()
+                    Button("停止翻译") { w.translationTask?.cancel() }.buttonStyle(.link)
+                }.padding(.horizontal, 16).padding(.bottom, 8)
+            } else if !reader.bilingual && reader.searchOpen { searchBar }
             Color.hairline.frame(height: 1)
             ZStack(alignment: .bottom) {
                 if reader.bilingual {
@@ -53,7 +72,7 @@ struct ReaderView: View {
                     } else {
                         let done = w.layoutProgress[paper.id] ?? 0
                         VStack(spacing: 14) {
-                            Image(systemName: "wand.and.stars").font(.system(size: 26)).foregroundStyle(Color.flowAccent)
+                            Image(systemName: "wand.and.stars").font(.system(size: 26)).foregroundStyle(Color.inkBlue)
                             Text("正在重排全文").font(.headline)
                             ProgressView(value: Double(done), total: Double(paper.pageCount)).frame(width: 180)
                             Text("本机识别图文与段落  \(done) / \(paper.pageCount)").font(.callout).foregroundStyle(.secondary)
@@ -65,8 +84,12 @@ struct ReaderView: View {
                             if reader.clipping { ClipOverlay(paper: paper, reader: reader) }
                         }
                 }
-                if let quote = w.selection { quoteBar(quote).padding(.bottom, 17) }
+                if let quote = w.selection {
+                    quoteBar(quote).padding(.bottom, 17)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.91, anchor: .bottom).combined(with: .opacity))
+                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: w.selection != nil)
         }
         .background(Color.sheet)
         .onChange(of: reader.bilingual, initial: true) {
@@ -112,48 +135,81 @@ struct ReaderView: View {
         }
     }
 
+    private var modePicker: some View {
+        let current = reader.bilingual ? reader.style : nil
+        return HStack(spacing: 0) {
+            modeButton("PDF", nil, current)
+            modeButton("重排", .original, current)
+            modeButton("双语", .parallel, current)
+            if reader.summary.translated > 0 || current == .chinese {
+                modeButton("译文", .chinese, current)
+            }
+        }
+        .padding(3).fixedSize().glassPlate()
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: current)
+    }
+
+    private func modeButton(_ title: String, _ mode: ArticleStyle?, _ current: ArticleStyle?) -> some View {
+        let selected = current == mode
+        return Button {
+            if let mode {
+                reader.style = mode
+                reader.bilingual = true
+                if mode == .parallel { reader.requestTranslation = true }
+            } else { reader.bilingual = false }
+        } label: {
+            Text(title).font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .frame(width: 43, height: 28)
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .background {
+                    if selected {
+                        Capsule().fill(Color(nsColor: .systemBlue).gradient)
+                            .matchedGeometryEffect(id: "current", in: modeLens)
+                    }
+                }
+        }.buttonStyle(HoverButton(radius: 14))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .help(mode?.rawValue ?? "原 PDF 第 \(reader.page) 页")
+    }
+
     private var controls: some View {
-        HStack(spacing: 1) {
-            IconButton("chevron.left", "上一页", size: 12) { reader.go(to: reader.page - 1) }.disabled(reader.page <= 1)
+        HStack(spacing: 0) {
+            IconButton("chevron.left", "上一页", size: 11) { reader.go(to: reader.page - 1) }.disabled(reader.page <= 1)
             TextField("", text: $number)
                 .textFieldStyle(.plain).multilineTextAlignment(.center)
-                .frame(width: 31, height: 23)
-                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
+                .frame(width: 28, height: 22)
+                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
                 .overlay { if number.isEmpty { Text("\(reader.page)").allowsHitTesting(false) } }
                 .onSubmit {
                     if let page = Int(number) { reader.go(to: page) }
                     number = ""
                 }.accessibilityLabel("跳转到页码")
-            Text("/  \(reader.count)").foregroundStyle(.secondary).padding(.leading, 4).fixedSize()
-            IconButton("chevron.right", "下一页", size: 12) { reader.go(to: reader.page + 1) }.disabled(reader.page >= reader.count)
-            Divider().frame(height: 16).padding(.horizontal, 6)
-            IconButton("minus", "缩小", size: 13) { reader.zoom(-1) }
-            IconButton("plus", "放大", size: 13) { reader.zoom(1) }
-            IconButton("arrow.left.and.right.square", "重置缩放  ⌘0", size: 14) { reader.zoom(0) }
-            if !reader.bilingual {
-                IconButton("magnifyingglass", "查找  ⌘F") { reader.searchOpen.toggle() }
-                IconButton("viewfinder", "框选图表或公式") {
-                    reader.view?.clearSelection()
-                    w.selection = nil
-                    reader.screenshotTranslation = false
-                    reader.clipping.toggle()
-                }.foregroundStyle(reader.clipping ? Color.inkBlue : Color.primary)
-                    .background(reader.clipping ? Color.inkBlue.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            Text("/ \(reader.count)").foregroundStyle(.secondary).padding(.leading, 3).fixedSize()
+            IconButton("chevron.right", "下一页", size: 11) { reader.go(to: reader.page + 1) }.disabled(reader.page >= reader.count)
+            Divider().frame(height: 14)
+            IconButton("magnifyingglass", "查找  ⌘F") { reader.searchOpen.toggle() }
+            IconButton("viewfinder", "框选图表或公式") {
+                reader.view?.clearSelection()
+                w.selection = nil
+                reader.screenshotTranslation = false
+                reader.clipping.toggle()
+            }.foregroundStyle(reader.clipping ? Color.inkBlue : Color.primary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    IconButton("minus", "缩小", size: 13) { reader.zoom(-1) }
+                    IconButton("plus", "放大", size: 13) { reader.zoom(1) }
+                    IconButton("arrow.left.and.right.square", "重置缩放  ⌘0", size: 14) { reader.zoom(0) }
+                }.fixedSize()
+                Menu {
+                    Button("放大") { reader.zoom(1) }
+                    Button("缩小") { reader.zoom(-1) }
+                    Button("适合宽度") { reader.zoom(0) }
+                } label: { Image(systemName: "plus.magnifyingglass").frame(width: 24) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("缩放")
             }
-            Spacer(minLength: 1)
-            HStack(spacing: 3) {
-                Button {
-                    reader.style = .original
-                    reader.bilingual = true
-                } label: { toolLabel("wand.and.stars", "AI 重排") }
-                Button {
-                    reader.style = .parallel
-                    reader.requestTranslation = true
-                    reader.bilingual = true
-                } label: { toolLabel("translate", "AI 翻译") }
-            }.buttonStyle(HoverButton()).foregroundStyle(Color.flowAccent)
-        }.font(.system(size: 12.5).monospacedDigit()).padding(.horizontal, 12).frame(height: 46)
+        }.font(.system(size: 12).monospacedDigit()).padding(.horizontal, 4).frame(height: 34).glassPlate()
     }
+
     private func offerTranslation() {
         guard reader.bilingual && reader.layoutReady && reader.requestTranslation else { return }
         reader.requestTranslation = false
@@ -180,33 +236,12 @@ struct ReaderView: View {
             .task { await Task.yield(); focusSearch = true }
             .onDisappear { reader.view?.highlightedSelections = nil; reader.matches = []; reader.didSearch = false }
     }
-    private var articleBar: some View {
-        VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                articleTools(compact: false)
-                articleTools(compact: true)
-            }
-            .padding(.horizontal, 10).frame(height: 41)
-            if w.translating == paper.id {
-                HStack(spacing: 9) {
-                    ProgressView().controlSize(.small)
-                    Text(w.translationProgress).font(.system(size: 12))
-                    Spacer()
-                    Button("停止翻译") { w.translationTask?.cancel() }.buttonStyle(.link)
-                }.padding(.horizontal, 16).padding(.bottom, 8)
-            }
-        }
-        .background(Color.sheet.shadow(.drop(color: .black.opacity(0.08), radius: 5, y: 3)))
-        .zIndex(1)
-    }
+    private enum ToolLabels { case full, menus, icons }
 
-    private func articleTools(compact: Bool) -> some View {
-        HStack(spacing: compact ? 2 : 8) {
-            Button { reader.bilingual = false } label: {
-                toolLabel("doc.richtext", "PDF", compact: compact)
-            }.help("回到原 PDF 第 \(reader.page) 页")
-            outline(compact: compact)
-            Spacer(minLength: 0)
+    private func articleTools(_ labels: ToolLabels) -> some View {
+        let compact = labels != .full
+        return HStack(spacing: compact ? 2 : 6) {
+            outline(compact: labels == .icons)
             Menu {
                 if !paper.isExample && !reader.summary.complete {
                     Button(reader.summary.translated > 0 ? "继续翻译全文…" : "AI 翻译全文…") { confirmAll = true }
@@ -232,19 +267,17 @@ struct ReaderView: View {
                     Button("重新识别排版…") { confirmRebuild = true }
                         .disabled(!reader.layoutReady || w.translating == paper.id)
                 }
-            } label: { toolLabel("translate", "全文翻译") }
+            } label: { toolLabel("translate", "全文翻译", compact: labels == .icons) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .foregroundStyle(reader.style != .original && reader.summary.translated > 0 ? Color.flowAccent : Color.primary)
+                .foregroundStyle(reader.style != .original && reader.summary.translated > 0 ? Color.inkBlue : Color.primary)
             Button {
                 reader.screenshotTranslation = true
                 reader.bilingual = false
                 reader.clipping = true
             } label: { toolLabel("viewfinder", "截图翻译", compact: compact) }
                 .help("框选 PDF，并将图片和翻译要求添加到对话")
-            Button { reader.bilingual = false } label: { toolLabel("wand.and.stars", "AI 重排") }
-                .foregroundStyle(Color.flowAccent).help("退出 AI 重排，回到当前原文页")
             Button { reader.emphasis.toggle() } label: { toolLabel("lightbulb", "重点高亮", compact: compact) }
-                .foregroundStyle(reader.emphasis ? Color.flowAccent : Color.primary).help("按关键词高亮方法与结果句")
+                .foregroundStyle(reader.emphasis ? Color.inkBlue : Color.primary).help("按关键词高亮方法与结果句")
             Button { appearance.toggle() } label: { toolLabel("textformat.size", "文字", compact: compact) }
                 .help("文字设置").popover(isPresented: $appearance, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 16) {
@@ -261,9 +294,8 @@ struct ReaderView: View {
                             .buttonStyle(.link)
                     }.padding(18).frame(width: 235)
                 }
-            Spacer(minLength: 0)
         }
-        .buttonStyle(HoverButton()).fixedSize(horizontal: false, vertical: true)
+        .buttonStyle(HoverButton(radius: 14)).fixedSize().padding(.horizontal, 7).frame(height: 34).glassPlate()
     }
 
     @ViewBuilder private func outline(compact: Bool) -> some View {
@@ -296,7 +328,7 @@ struct ReaderView: View {
         HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 14))
             if !compact { Text(title).font(.system(size: 13, weight: .medium)) }
-        }.fixedSize().padding(.horizontal, 4).frame(height: 29).accessibilityLabel(title)
+        }.fixedSize().padding(.horizontal, compact ? 6 : 5).frame(height: 28).accessibilityLabel(title).help(title)
     }
 
     private func quoteBar(_ q: Quote) -> some View {
@@ -317,8 +349,7 @@ struct ReaderView: View {
                 reader.view?.clearSelection()
                 reader.article?.evaluateJavaScript("getSelection().removeAllRanges()")
             }
-        }.padding(.horizontal, 7).padding(.vertical, 6).background(.regularMaterial, in: Capsule())
-            .overlay { Capsule().stroke(Color.hairline) }.shadow(color: .black.opacity(0.15), radius: 12, y: 3)
+        }.padding(.horizontal, 7).padding(.vertical, 6).glassPlate()
     }
 }
 

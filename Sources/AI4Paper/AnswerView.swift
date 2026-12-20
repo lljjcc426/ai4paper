@@ -1,0 +1,109 @@
+import SwiftUI
+import WebKit
+
+@MainActor enum Typesetting {
+    static let math = script("katex.min.js")
+    static let markdown = script("markdown-it.min.js")
+    static let template = Result { try String(contentsOf: Assets.url("Answer.html"), encoding: .utf8) }
+
+    private static func script(_ file: String) -> Result<WKUserScript, Error> {
+        Result {
+            let source = try String(contentsOf: Assets.url(file), encoding: .utf8)
+            return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        }
+    }
+}
+
+struct AnswerBody: View {
+    let text: String
+    @LocalState private var height: CGFloat = 24
+    @LocalState private var failed = false
+
+    var body: some View {
+        if !failed && (text.contains(#"\("#) || text.contains(#"\["#) || text.contains("$") || text.contains("```")) {
+            AnswerView(text: text, height: $height, failed: $failed)
+                .frame(maxWidth: .infinity).frame(height: height)
+        } else {
+            let formatted = text.replacingOccurrences(of: #"(?m)^#{1,5} (.+)$"#, with: "**$1**", options: .regularExpression)
+            let markdown = try? AttributedString(markdown: formatted, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+            Text(failed ? AttributedString(text) : markdown ?? AttributedString(text))
+                .font(.system(size: 15)).lineSpacing(5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// Use one self-sizing document for mixed prose and math. Vertical scrolling belongs
+// to the transcript, while long equations and code can pan sideways independently.
+struct AnswerView: NSViewRepresentable {
+    let text: String
+    @Binding var height: CGFloat
+    @Binding var failed: Bool
+
+    final class Document: WKWebView {
+        override func scrollWheel(with event: NSEvent) {
+            if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
+                nextResponder?.scrollWheel(with: event)
+            } else { super.scrollWheel(with: event) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> WKWebView { makeDocument(context.coordinator) }
+
+    func makeDocument(_ coordinator: Coordinator) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let scripts = config.userContentController
+        scripts.add(coordinator, name: "answer")
+        let web = Document(frame: .zero, configuration: config)
+        web.navigationDelegate = coordinator
+        web.setValue(false, forKey: "drawsBackground")
+        do {
+            scripts.addUserScript(try Typesetting.math.get())
+            scripts.addUserScript(try Typesetting.markdown.get())
+            web.loadHTMLString(try Typesetting.template.get(), baseURL: nil)
+        } catch { DispatchQueue.main.async { failed = true } }
+        return web
+    }
+
+    func updateNSView(_ web: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        let changed = text != coordinator.owner.text
+        coordinator.owner = self
+        if changed && coordinator.ready { coordinator.render(in: web) }
+    }
+
+    static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
+        web.navigationDelegate = nil
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "answer")
+    }
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var owner: AnswerView
+        var ready = false
+        init(_ owner: AnswerView) { self.owner = owner }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            ready = true
+            render(in: webView)
+        }
+
+        func render(in web: WKWebView) {
+            web.callAsyncJavaScript("render(source)", arguments: ["source": owner.text], in: nil, in: .page) { result in
+                if case .failure = result { self.owner.failed = true }
+            }
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let h = message.body as? CGFloat, h > 2, h != owner.height { owner.height = h }
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            if action.navigationType == .linkActivated, let url = action.request.url, ["https","http"].contains(url.scheme) {
+                NSWorkspace.shared.open(url)
+            }
+            return action.request.url?.absoluteString == "about:blank" ? .allow : .cancel
+        }
+    }
+}

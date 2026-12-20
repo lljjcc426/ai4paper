@@ -37,6 +37,19 @@ import Foundation
     #expect(message.answerSources.map(\.id) == [source.id])
 }
 
+@Test func selectedSymbolIsDistinctFromItsEquationAndPreviousTurn() throws {
+    let source = Paper.example
+    let equation = #"L=a+\alpha b"#
+    var selection = Quote(paperID: source.id, title: source.title, page: 2, endPage: 2, text: equation,
+                          imageBox: CGRect(x: 10, y: 45, width: 100, height: 40), equation: equation, equationNumber: "3")
+    let previous = Message(text: "解释整式", quotes: [selection])
+    selection.text = "α"
+    let current = Message(text: "这是什么？", quotes: [selection])
+    let prompt = try Prompt.conversation([previous, current], files: Papers())
+    #expect(prompt.contains("公式（3）（附图 1）\n本轮仅选中：α\n所在完整公式（仅供定位）：\(equation)"))
+    #expect(current.papers.isEmpty)
+}
+
 @Test func streamingFormats() throws {
     var chat = ModelResponse(claude: false)
     try chat.consume(#"data: {"choices":[{"delta":{"content":"一"}}]}"#)

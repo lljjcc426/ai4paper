@@ -11,6 +11,6 @@ cp Resources/Info.plist "$app/Contents/"
 if [[ "$config" == debug ]]; then
     plutil -replace CFBundleIdentifier -string com.lljjcc426.AI4Paper.debug "$app/Contents/Info.plist"
 fi
-cp Resources/{Example.pdf,Example.json,Article.html,katex.min.js,KaTeX-LICENSE.txt,AppIcon.icns,Mark.png} "$app/Contents/Resources/"
+cp Resources/{Example.pdf,Example.json,Article.html,Answer.html,katex.min.js,KaTeX-LICENSE.txt,markdown-it.min.js,markdown-it-LICENSE.txt,AppIcon.icns,Mark.png} "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 echo "$app"

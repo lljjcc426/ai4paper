@@ -64,8 +64,8 @@ struct AI4PaperApp: App {
 extension Color {
     static let inkBlue = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua,.aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.55, green: 0.64, blue: 1, alpha: 1)
-            : NSColor(srgbRed: 0.24, green: 0.32, blue: 0.83, alpha: 1)
+            ? NSColor(srgbRed: 0.52, green: 0.69, blue: 1, alpha: 1)
+            : NSColor(srgbRed: 0.12, green: 0.37, blue: 0.88, alpha: 1)
     })
     static let sheet = Color(nsColor: .textBackgroundColor)
     static let rail = Color(nsColor: NSColor(name: nil) { appearance in
@@ -94,12 +94,16 @@ struct HoverButton: ButtonStyle {
         let radius: CGFloat
         @LocalState private var over = false
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
         var body: some View {
             configuration.label
                 .contentShape(Rectangle())
                 .background(Color.primary.opacity(configuration.isPressed ? 0.105 : over && enabled ? 0.055 : 0),
                             in: RoundedRectangle(cornerRadius: radius))
                 .onHover { over = $0 }
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.17), value: configuration.isPressed)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: over)
                 .opacity(enabled ? 1 : 0.38)
         }
     }
@@ -139,14 +143,13 @@ struct TopLine<Content: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             if !w.sidebar {
-                IconButton("sidebar.left", "显示侧栏") { w.sidebar = true }.padding(.leading, 69)
+                IconButton("sidebar.left", "显示侧栏") { w.sidebar = true }
+                    .padding(2).glassPlate(Circle(), interactive: true).padding(.leading, 65)
             }
             content()
         }
         .padding(.horizontal, 17)
-        .frame(height: 54)
-        .background(Color.sheet)
-        .overlay(alignment: .bottom) { Color.hairline.frame(height: 1) }
+        .frame(height: 60)
     }
 }
 
@@ -156,48 +159,54 @@ struct RootView: View {
     @LocalState private var dragStart: CGFloat?
     @LocalState private var hoverDivider = false
     @LocalState private var targeted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var w = workspace
         HStack(spacing: 0) {
             if w.sidebar {
-                Sidebar().frame(width: 211)
-                Color.hairline.frame(width: 1)
+                Sidebar().frame(width: 216)
+                    .glassPlate(RoundedRectangle(cornerRadius: 21, style: .continuous))
+                    .padding(.leading, 8).padding(.vertical, 8)
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
             }
-            if let shelf = w.shelf { LibraryView(shelf: shelf) }
+            if let shelf = w.shelf { LibraryView(shelf: shelf).paperPane().padding(.leading, 9) }
             else if let paper = w.opened {
                 GeometryReader { proxy in
                     let width = proxy.size.width
-                    let chatWidth = min(width - 446, max(335, (width * ratio).rounded()))
+                    let chatWidth = min(width - 448, max(328, (width * ratio).rounded()))
                     HStack(spacing: 0) {
                         ChatView().frame(width: chatWidth)
-                        Color.hairline.frame(width: 1)
-                        ReaderView(paper: paper, reader: w.reader).id(ObjectIdentifier(w.reader))
+                        ReaderView(paper: paper, reader: w.reader).id(ObjectIdentifier(w.reader)).paperPane()
                     }
                     .overlay(alignment: .leading) {
-                        Rectangle().fill(Color.clear).frame(width: 7).contentShape(Rectangle())
-                            .overlay { Color.inkBlue.opacity(hoverDivider || dragStart != nil ? 0.42 : 0).frame(width: 2) }
+                        Rectangle().fill(Color.clear).frame(width: 9).contentShape(Rectangle())
+                            .overlay {
+                                Capsule().fill(Color.inkBlue.opacity(hoverDivider || dragStart != nil ? 0.72 : 0))
+                                    .frame(width: 3, height: 48)
+                            }
                             .onHover { inside in
                                 hoverDivider = inside
                                 if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
                             }
                             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { value in
                                 if dragStart == nil { dragStart = chatWidth }
-                                ratio = max(335, min(width - 446, (dragStart ?? chatWidth) + value.translation.width)) / width
+                                ratio = max(328, min(width - 448, (dragStart ?? chatWidth) + value.translation.width)) / width
                             }.onEnded { _ in dragStart = nil })
-                            .offset(x: chatWidth - 3)
+                            .offset(x: chatWidth - 5)
                     }
                 }
             } else { ChatView() }
         }
-        .background(Color.sheet)
+        .background { WorkspaceBackground() }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: w.sidebar)
         .overlay(alignment: .top) {
             if let progress = w.importProgress {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text(progress).lineLimit(1).truncationMode(.middle)
                 }.padding(.horizontal, 17).padding(.vertical, 10).frame(maxWidth: 390)
-                    .background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.09), radius: 7)
+                    .glassPlate()
                     .padding(.top, 50)
             }
         }

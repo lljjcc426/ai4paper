@@ -4,6 +4,7 @@ import PDFKit
 struct Sidebar: View {
     @Environment(Workspace.self) private var w
     @LocalState private var removing: Conversation?
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     private var papers: [Paper] { w.library.papers.filter { !$0.archived } }
     private var recent: [Paper] { papers.filter { $0.opened != nil }.sorted { $0.opened! > $1.opened! } }
 
@@ -12,17 +13,17 @@ struct Sidebar: View {
             HStack {
                 Spacer()
                 IconButton("sidebar.left", "收起侧栏  ⌘\\") { w.sidebar = false }.foregroundStyle(.secondary)
-            }.padding(.trailing, 12).frame(height: 48)
+            }.padding(.trailing, 11).frame(height: 36)
             HStack(spacing: 8) {
-                Mark(size: 29)
-                Text("AI4Paper").font(.system(size: 19, weight: .bold, design: .rounded))
-            }.padding(.horizontal, 19).padding(.bottom, 19)
+                Mark(size: 30)
+                Text("AI4Paper").font(.system(size: 20, weight: .bold, design: .rounded))
+            }.padding(.horizontal, 18).padding(.vertical, 13)
             VStack(spacing: 3) {
-                row("新对话", icon: "square.and.pencil", active: w.shelf == nil && w.chat.messages.isEmpty,
+                row("新对话", icon: "square.and.pencil", active: w.shelf == nil && !w.chat.hasContent,
                     trailing: "⌘ N") { w.newChat() }
                 row("我的书库", icon: "books.vertical", active: w.shelf == .all, trailing: "\(papers.count)") { w.shelf = .all }
                 row("星标论文", icon: "star", active: w.shelf == .starred) { w.shelf = .starred }
-            }.padding(.horizontal, 11)
+            }.padding(.horizontal, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     section("文件夹", add: true)
@@ -51,7 +52,7 @@ struct Sidebar: View {
                     if !recent.isEmpty {
                         section("最近阅读")
                         ForEach(recent.prefix(5)) { paper in
-                            row(paper.title, icon: "doc.text", active: w.shelf == nil && w.opened?.id == paper.id, small: true) {
+                            row(paper.title, icon: "doc.text", active: w.shelf == nil && w.opened?.id == paper.id && w.chat.messages.isEmpty, small: true) {
                                 w.show(paper, attach: true, startNew: true)
                             }.contextMenu { PaperMenu(paper: paper) }
                         }
@@ -63,7 +64,7 @@ struct Sidebar: View {
                             let fallback = item.attachments.first.flatMap(w.library.paper)?.title ?? "未发送的引用"
                             row(item.name ?? (item.messages.isEmpty ? String(item.draft.prefix(35)).ifEmpty(fallback) : item.title),
                                 icon: w.replies[item.id] != nil ? "ellipsis.message" : "bubble.left",
-                                active: w.chat.id == item.id && w.shelf == nil, small: true) { w.activate(item.id) }
+                                active: w.chat.id == item.id && w.shelf == nil && (!item.messages.isEmpty || w.opened == nil), small: true) { w.activate(item.id) }
                                 .contextMenu {
                                     Button("重命名") { w.editing = .chat(item) }
                                     Button("删除对话", role: .destructive) { removing = item }.disabled(w.replies[item.id] != nil)
@@ -82,7 +83,7 @@ struct Sidebar: View {
                 Divider().padding(.vertical, 6).padding(.horizontal, 8)
                 Button { w.settings = true } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "slider.horizontal.3").font(.system(size: 15))
+                        Image(systemName: "gearshape").font(.system(size: 15))
                         Text("模型设置").font(.system(size: 13, weight: .medium))
                         Spacer()
                         if w.library.provider == .chatGPT, let state = w.loginState {
@@ -94,7 +95,7 @@ struct Sidebar: View {
                 }.buttonStyle(HoverButton())
             }.padding(.horizontal, 11).padding(.bottom, 13)
         }
-        .background(Color.rail)
+        .animation(reducedMotion ? nil : .snappy(duration: 0.2), value: w.shelf)
         .alert("删除这段对话？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                presenting: removing) { conversation in
             Button("取消", role: .cancel) {}
@@ -104,10 +105,10 @@ struct Sidebar: View {
 
     private func section(_ text: String, add: Bool = false) -> some View {
         HStack {
-            Text(text).font(.system(size: 12, weight: .medium))
+            Text(text).font(.system(size: 11.5, weight: .semibold))
             Spacer()
             if add { IconButton("plus", "新建文件夹", size: 12) { w.editing = .newFolder } }
-        }.foregroundStyle(.secondary).padding(.leading, 11).padding(.trailing, 4).frame(height: 24).padding(.top, 22)
+        }.foregroundStyle(.secondary).padding(.leading, 11).padding(.trailing, 4).frame(height: 24).padding(.top, 16)
     }
 
     private func row(_ title: String, icon: String, active: Bool, trailing: String = "", small: Bool = false,
@@ -115,7 +116,8 @@ struct Sidebar: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon).font(.system(size: small ? 13 : 15, weight: .regular)).frame(width: 18)
-                    .foregroundStyle(active ? Color.inkBlue : Color.primary.opacity(small ? 0.62 : 0.84))
+                    .symbolVariant(active ? .fill : .none)
+                    .foregroundStyle(active ? Color.inkBlue : small ? Color.secondary : Color.inkBlue)
                 Text(title).font(.system(size: small ? 13 : 14, weight: active ? .semibold : .regular)).lineLimit(1)
                 Spacer(minLength: 0)
                 if !trailing.isEmpty {
@@ -124,8 +126,9 @@ struct Sidebar: View {
             }
             .padding(.horizontal, 11).frame(height: small ? 33 : 37)
             .foregroundStyle(active ? Color.inkBlue : Color.primary)
-            .background(active ? Color.inkBlue.opacity(0.092) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(HoverButton(radius: 9)).help(title)
+            .background(active ? Color.inkBlue.opacity(0.125) : Color.clear, in: Capsule())
+        }.buttonStyle(HoverButton(radius: 19)).help(title)
+            .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -138,7 +141,7 @@ struct LibraryView: View {
     @Environment(Workspace.self) private var w
     @LocalState private var search = ""
     @LocalState private var sort = "最近添加"
-    @LocalState private var grid = false
+    @AppStorage("libraryGrid") private var grid = false
     var title: String {
         switch shelf {
         case .all: return "我的书库"
@@ -170,7 +173,8 @@ struct LibraryView: View {
         VStack(spacing: 0) {
             TopLine {
                 IconButton("chevron.left", "返回对话") { w.shelf = nil }
-                Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    .padding(3).glassPlate(Circle(), interactive: true)
+                Text(title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 Spacer()
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -179,20 +183,22 @@ struct LibraryView: View {
                         Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                     }
                 }.frame(width: 216).padding(.horizontal, 10).frame(height: 31)
-                    .background(Color.primary.opacity(0.047), in: RoundedRectangle(cornerRadius: 9))
-                Button { w.selectFiles(attach: false) } label: { ActionLabel(text: "导入 PDF", icon: "plus", strong: true) }
-                    .buttonStyle(.plain)
+                    .glassPlate()
+                GlassAction(text: "导入 PDF", icon: "plus", prominent: true) { w.selectFiles(attach: false) }
             }
             HStack(spacing: 12) {
-                Text("共 \(filtered.count) 篇论文").foregroundStyle(.secondary)
+                Text("\(filtered.count) 篇论文").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 Menu {
                     Picker("排序", selection: $sort) {
                         ForEach(["最近添加", "最近阅读", "标题", "文件名"], id: \.self) { Text($0) }
                     }
                 } label: { Label(sort, systemImage: "arrow.up.arrow.down") }.menuStyle(.borderlessButton).fixedSize()
-                IconButton(grid ? "list.bullet" : "square.grid.2x2", grid ? "列表视图" : "封面视图") { grid.toggle() }
-            }.padding(.horizontal, 28).padding(.vertical, 14)
+                Picker("书库视图", selection: $grid) {
+                    Image(systemName: "list.bullet").accessibilityLabel("列表视图").tag(false)
+                    Image(systemName: "square.grid.2x2").accessibilityLabel("封面视图").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 82)
+            }.padding(.horizontal, 25).padding(.bottom, 10).padding(.top, 3)
             if filtered.isEmpty {
                 VStack(spacing: 14) {
                     Spacer()
@@ -203,8 +209,8 @@ struct LibraryView: View {
                     Text(!search.isEmpty ? "换个标题、作者或文件名试试" : shelf == .starred ? "在书库点亮星标，常读的论文就会出现在这里。" : "将 PDF 拖到这里，或从 Mac 选择文件。")
                         .foregroundStyle(.secondary)
                     if search.isEmpty && shelf != .starred {
-                        Button { w.selectFiles(attach: false) } label: { ActionLabel(text: "选择 PDF 文件", icon: "doc.badge.plus") }
-                            .buttonStyle(.plain).padding(.top, 5)
+                        GlassAction(text: "选择 PDF 文件", icon: "doc.badge.plus") { w.selectFiles(attach: false) }
+                            .padding(.top, 5)
                     }
                     Spacer()
                     Spacer()
@@ -254,7 +260,8 @@ struct LibraryItem: View {
             if grid {
                 Button { open() } label: {
                     preview.frame(height: 199).padding(.vertical, 14).frame(maxWidth: .infinity)
-                        .background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
+                        .background(LinearGradient(colors: [Color.inkBlue.opacity(0.045),Color.rail], startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    in: RoundedRectangle(cornerRadius: 16))
                 }.buttonStyle(.plain)
             }
             HStack(spacing: 12) {
@@ -289,7 +296,8 @@ struct LibraryItem: View {
                         style: .original, saved: paper.reflow != nil)
                 edition("AI 翻译", "translate", style: .parallel, saved: (paper.reflow?.translated ?? 0) > 0)
                 if !grid, let summary = paper.reflow, summary.translated > 0 || w.translating == paper.id {
-                    Text(summary.complete ? "已译全文" : "已译 \(summary.translated) / \(summary.total) 段")
+                    Label(summary.complete ? "已译全文" : "已译 \(summary.translated) / \(summary.total) 段",
+                          systemImage: summary.complete ? "checkmark.circle" : "circle.dashed")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -316,8 +324,8 @@ struct LibraryItem: View {
             }.font(.system(size: 11.5, weight: .medium)).fixedSize()
                 .padding(.horizontal, grid ? 5 : 7).frame(height: 23)
                 .foregroundStyle(saved ? Color.inkBlue : Color.secondary)
-                .background((saved ? Color.inkBlue : Color.primary).opacity(saved ? 0.075 : 0.045), in: RoundedRectangle(cornerRadius: 5))
-        }.buttonStyle(HoverButton(radius: 5)).help(saved ? "打开已保存的" + title : "生成" + title)
+                .background((saved ? Color.inkBlue : Color.primary).opacity(saved ? 0.075 : 0.045), in: Capsule())
+        }.buttonStyle(HoverButton(radius: 12)).help(saved ? "打开已保存的" + title : "生成" + title)
     }
     private var preview: some View {
         Group {
