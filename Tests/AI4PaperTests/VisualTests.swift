@@ -255,6 +255,57 @@ import SwiftUI
     #expect(mode as? String == "p0-18")
 }
 
+@MainActor @Test func manualSelectionAcrossPagesOnlyTintsSelectedText() async throws {
+    let store = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.root) }
+    let w = Workspace(files: store)
+    w.reader.bilingual = true
+    w.reader.pages = [
+        [Paragraph(original: "Before the comparison", translation: "这里提供对比数据", role: .body),
+         Paragraph(original: "Results", translation: "结果", role: .heading)],
+        [Paragraph(original: "After the comparison", translation: "对比结束", role: .body)]
+    ]
+    let view = ArticleView(paper: .example, workspace: w, reader: w.reader)
+    let coordinator = view.makeCoordinator()
+    let web = view.makeReader(coordinator: coordinator)
+    web.setFrameSize(NSSize(width: 1100, height: 560))
+    defer { ArticleView.dismantleNSView(web, coordinator: coordinator) }
+    for _ in 0..<150 where !coordinator.ready { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(coordinator.ready)
+    let line = try await web.evaluateJavaScript("""
+        const first=document.querySelector('#p0-0 .zh'), last=document.querySelector('#p1-0 .source')
+        last.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))
+        getSelection().setBaseAndExtent(last.firstChild,5,first.firstChild,4)
+        const label=document.createRange()
+        label.selectNodeContents(document.querySelector('.heading .source').firstChild)
+        const heading=label.getBoundingClientRect()
+        ;[heading.y+heading.height/2,heading.left,heading.right]
+        """)
+    // Sample the rendered heading during the drag. A correct DOM range alone
+    // doesn't catch WebKit painting the full viewport between the endpoints.
+    try await Task.sleep(for: .milliseconds(45))
+    let bounds = try #require(line as? [Double])
+    let crop = WKSnapshotConfiguration()
+    crop.rect = CGRect(x: 0, y: bounds[0] - 2, width: web.bounds.width, height: 4)
+    let snapshot = try await web.takeSnapshot(configuration: crop)
+    let data = try #require(snapshot.tiffRepresentation)
+    let pixels = try #require(NSBitmapImageRep(data: data))
+    let scale = Double(pixels.pixelsWide) / web.bounds.width
+    let tinted = (0..<pixels.pixelsWide).filter { x in
+        let color = pixels.colorAt(x: x, y: pixels.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+        return color.blueComponent - color.redComponent > 0.05
+    }
+    let left = try #require(tinted.first), right = try #require(tinted.last)
+    #expect(abs(Double(left) / scale - bounds[1]) < 2)
+    #expect(abs(Double(right) / scale - bounds[2]) < 2)
+    #expect(w.reader.target == nil)
+    _ = try await web.evaluateJavaScript("window.dispatchEvent(new MouseEvent('mouseup'))")
+    for _ in 0..<100 where w.reader.target == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(w.selection?.text == "对比数据\nResults\n结果\nAfter")
+    #expect(w.selection?.endPage == 2)
+    #expect(w.reader.target?.ranges.count == 4)
+}
+
 @MainActor @Test func selectHighlightAndReopenBilingualPassage() async throws {
     let store = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     defer { try? FileManager.default.removeItem(at: store.root) }
@@ -309,6 +360,9 @@ import SwiftUI
     #expect(selection.quote.text == "不能直接迁移")
     let base = try #require(selection.ranges.first)
     #expect(base.paragraph == 0 && base.translated && base.start == 2 && base.end == 8)
+    _ = try await web.evaluateJavaScript("getSelection().removeAllRanges()")
+    for _ in 0..<100 where w.selection != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(w.selection == nil)
     var part = base
     part.start = 4
     part.end = 6

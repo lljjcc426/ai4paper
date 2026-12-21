@@ -85,7 +85,13 @@ button:hover{color:var(--link);background:color-mix(in srgb,var(--link) 7%,var(-
 #return{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);box-shadow:0 3px 15px #0002;
     border:1px solid var(--edge);border-radius:20px;padding:7px 16px;color:var(--link);z-index:2}
 a:hover{text-decoration:underline}
-::selection{background:#aba4ff75}
+/* WebKit also paints ::selection on the gaps between selected blocks.
+   Leave layout containers clear, even on engines without custom highlights. */
+::selection{background:transparent}
+:is(.source,.zh,.names,.media)::selection,
+:is(.source,.zh,.names,.media) ::selection{background:var(--native-selection,#aba4ff75)}
+::highlight(reader-selection){background:#aba4ff75}
+.parallel .zh::highlight(reader-selection),.parallel .zh *::highlight(reader-selection){text-decoration:underline dotted var(--dot)}
 .empty{margin:2em 0;font:14px -apple-system;color:var(--note)}
 dialog{padding:14px;max-width:95vw;border:none;background:var(--page);border-radius:9px;cursor:zoom-out}
 dialog::backdrop{background:#1119}
@@ -898,8 +904,7 @@ function rectangle(el){
   }
   return [r.x,r.y,r.width,r.height]
 }
-// Publish only changes of target. One native overlay owns both the tint
-// and the toolbar, so WebKit never has to repaint stale highlight ranges.
+// Hover stays in the native overlay, independent of the manual text selection.
 let hovered=null,selecting=false
 function clearHover(){hovered=null}
 function away(){
@@ -945,6 +950,16 @@ function publishSelection(){
     const above=start && rect[1]-start.getBoundingClientRect().top<12
     send('selection',{...passage,above:!!above,rect,spans:selectionSpans(range)})
   }else send('clear')
+}
+// Paint only text fragments, including during a drag. Keep the native range
+// intact for copying, dragging, keyboard selection and saved annotations.
+if(CSS.highlights){
+  document.documentElement.style.setProperty('--native-selection','transparent')
+  document.addEventListener('selectionchange',()=>{
+    const selection=getSelection()
+    if(selection.isCollapsed)CSS.highlights.delete('reader-selection')
+    else CSS.highlights.set('reader-selection',new Highlight(selection.getRangeAt(0)))
+  })
 }
 document.addEventListener('selectionchange',publishSelection)
 window.addEventListener('mouseup',()=>{
