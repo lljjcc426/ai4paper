@@ -182,7 +182,7 @@ final class PaperPDFView: PDFView, NSDraggingSource {
         let rect = boxes.reduce(CGRect.null) { $0.union($1) }
         reader.enterPassage()
         if reader.target?.anchor == rect || reader.overTools { return }
-        reader.target = ReadingTarget(quote: quote, anchor: rect, outlines: boxes, visualRole: role)
+        reader.target = ReadingTarget(quote: quote, anchor: rect, outlines: boxes, blockRole: role)
     }
 
     override func layout() {

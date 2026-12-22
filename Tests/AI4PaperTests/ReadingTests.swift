@@ -85,13 +85,17 @@ import Foundation
     #expect(template.restore("⟦1⟧ — ⟦2⟧ 是否可见？") == "ex_001 — {X/Y} 是否可见？")
 }
 
-@Test func bibliographyKeepsAuthorsAndPublicationDataLocal() {
-    let entry = TranslationText(Paragraph(original: "Ada Doe. 2025b. Learning representations. In CVPR, 2025.", role: .reference))
-    let numbered = TranslationText(Paragraph(original: "[8] A. Yu. Accuracy in robotics. IEEE Transactions, 2025.", role: .reference))
-    #expect(numbered.text == "Accuracy in robotics")
-    #expect(numbered.restore("Accuracy in robotics") == nil)
-    #expect(entry.text == "Learning representations")
-    #expect(entry.restore("学习表征") == "Ada Doe. 2025b. 学习表征. In CVPR, 2025.")
+@Test func bibliographySkipsFullAndIndividualTranslationButKeepsInlineCitations() throws {
+    let pages = [[Paragraph(original: "See [8] for the baseline.", role: .body),
+                  Paragraph(original: "References", role: .heading),
+                  Paragraph(original: "[8] A. Lee. A baseline, November 2023a.", role: .reference)],
+                 [Paragraph(original: "R. Chen. A second study. 2024.", role: .reference),
+                  Paragraph(original: "Appendix", role: .heading)]]
+    let batch = try #require(TranslationBatch.plan(pages).first)
+    #expect(batch.sources.map(\.text) == ["See ⟦1⟧ for the baseline.", "References", "Appendix"])
+    #expect(batch.sources[0].restore("基线见 ⟦1⟧。") == "基线见 [8]。")
+    #expect(TranslationBatch.plan(pages, only: .init(page: 0, block: 2)).isEmpty)
+    #expect(TranslationBatch.plan(pages, only: .init(page: 1, block: 0)).isEmpty)
 }
 
 @Test func translationPreservesTuplesSignsAndCompoundRadicalsAsUnits() {
@@ -109,18 +113,20 @@ import Foundation
     #expect(input.restore("将 2 行填为全 1，将 3 列填为全 1。") == nil)
 }
 
-@Test func repeatedReferencesShareOnlyThisRunsTitleAndKeepLocalNumbers() throws {
-    let entry = "Doe, A.: Learning with light. In: CVPR (2025)"
-    var pages = [[Paragraph(original: "25. " + entry, role: .reference)],
-                 [Paragraph(original: "4. " + entry, role: .reference),
-                  Paragraph(original: "5. " + entry.replacing("2025", with: "2026"), role: .reference)]]
-    let batches = TranslationBatch.plan(pages, limit: 10)
-    #expect(batches.count == 2)
-    let batch = try #require(batches.first)
-    let title = try #require(batch.sources.first?.restore("利用光照学习"))
-    #expect(batch.apply([0: title], to: &pages) == 0)
-    #expect(pages[1][0].translation == "4. Doe, A.: 利用光照学习. In: CVPR (2025)")
-    #expect(pages[1][1].translation == nil)
+@Test func cachedReferenceTitlesDoNotAffectProgressOrAppendixTranslation() throws {
+    var pages = [[Paragraph(original: "Results", translation: "结果", role: .heading),
+                  Paragraph(original: "Abstract reasoning. 2024.", translation: "旧题名", role: .reference)],
+                 [Paragraph(original: "1. Doe. Another entry.", role: .reference),
+                  Paragraph(original: "Supplementary data", role: .body)]]
+    #expect(ReflowSummary(pages).translated == 1)
+    #expect(ReflowSummary(pages).total == 2)
+    let batch = try #require(TranslationBatch.plan(pages).first)
+    #expect(batch.positions == [.init(page: 1, block: 1)])
+    let instruction = batch.instruction(title: "An example", pages: pages)
+    #expect(!instruction.contains("旧题名") && !instruction.contains("Abstract reasoning"))
+    #expect(batch.apply([0: "补充数据"], to: &pages) == 0)
+    #expect(pages[0][1].translation == "旧题名" && pages[1][0].translation == nil)
+    #expect(ReflowSummary(pages).complete && TranslationBatch.plan(pages).isEmpty)
 }
 
 @Test func naturalChineseUnitsMustRepresentTheSameQuantity() {
@@ -128,12 +134,4 @@ import Foundation
     #expect(input.restore("我们使用 7200 万个样本和 15 亿个参数。") != nil)
     #expect(input.restore("我们使用 720 万个样本和 15 亿个参数。") == nil)
     #expect(input.restore("我们使用 72 个样本和 1.5 个参数。") == nil)
-}
-
-@Test func referenceTitleDoesNotIncludeTheVenueOrURL() {
-    let quoted = TranslationText(Paragraph(original: "[4] A. Li et al., “Visual learning,” in Proc. CVPR, 2024.", role: .reference))
-    #expect(quoted.text == "Visual learning")
-    #expect(quoted.restore("视觉学习") == "[4] A. Li et al., “视觉学习,” in Proc. CVPR, 2024.")
-    let unnumbered = TranslationText(Paragraph(original: "John Doe and Ren Li. Video models. 2024. URL https://example.org.", role: .reference))
-    #expect(unnumbered.text == "Video models")
 }

@@ -200,11 +200,14 @@ enum Reflow {
         return combined
     }
 
+    private static let referenceHeading = #/(?i)^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+|[A-Z])\.?\s+)?(?:references|bibliography|参考文献)[.:：]?$/#
+
     static func role(_ text: String) -> Role {
+        if text.contains(referenceHeading) { return .heading }
         if text.contains(#/^TABLE [IVXLCDM]+(?:$|[. ]\s*[A-Z])/#) { return .caption }
         if text.contains(#/^[IVXLCDM]+\.\s+[A-Z][A-Z &-]{3,}$/#) { return .heading }
         if text.firstMatch(of: #/(?i)^(?:fig(?:ure)?\.?|table|图|表)\s*[A-Z]?\d+[a-z]?(?:\s*[:.：]|\s+\|)/#) != nil { return .caption }
-        if text.firstMatch(of: #/(?i)^(?:abstract|introduction|references|conclusions?|acknowledg[e]?ments?(?: and disclosure of funding)?|limitations|appendix|(?:\w+ )?paper checklist|bibliography|contents|supplementary material|摘要|引言|参考文献)$/#) != nil { return .heading }
+        if text.firstMatch(of: #/(?i)^(?:abstract|introduction|conclusions?|acknowledg[e]?ments?(?: and disclosure of funding)?|limitations|appendix|(?:\w+ )?paper checklist|contents|supplementary material|摘要|引言)$/#) != nil { return .heading }
         if text.contains(#/^[A-Z]\. \p{Lu}[\p{L}-]+ (?:are|is|and|was|received)\b/#) { return .body }
         if text.count < 110, !text.contains(#/[a-z]\.\s+[A-Z][a-z]+\s/#) || text.count < 60, text.last.map({ !".,;:。；".contains($0) }) == true,
            let match = text.firstMatch(of: #/^((?:\d{1,2}|[A-Z])(?:\.\d+)*)\.?\s+[A-Z\p{Han}]/#) {
@@ -535,9 +538,9 @@ enum Reflow {
         var output = [Paragraph]()
         var run = [Line]()
         let citation = #/^(?:\d{1,3}\.\s|\[\d{1,3}\](?:\s|$))/#
-        let referenceHeading = #/(?i)^(references|bibliography|参考文献)$/#
         let hasHeading = lines.contains { $0.text.contains(referenceHeading) }
-        var references = previous?.role == .reference || (!hasHeading &&
+        // The bibliography heading can be the last line of the preceding page.
+        var references = previous?.role == .reference || previous?.original.contains(referenceHeading) == true || (!hasHeading &&
             lines.first?.text.contains(citation) == true && lines.filter { $0.text.contains(citation) && $0.text.contains(",") }.count >= 4)
         let numbered = lines.contains { $0.text.contains(citation) }
         func footnote(_ line: Line) -> Bool {

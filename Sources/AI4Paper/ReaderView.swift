@@ -143,7 +143,7 @@ struct ReaderView: View {
             Button("正文与图表") { w.translate(paper: paper) }
             Button("仅翻译文字") { w.translate(paper: paper, includeVisuals: false) }
         } message: {
-            Text("将向 \(w.library.connection.label) 发送标题、待译段落、摘要片段、章节和少量前文译法，使用订阅额度或产生 API 费用。选择「正文与图表」还会发送图表和公式的原图及其文字，需要支持图片的模型。结果逐批保存，可停止并续译。")
+            Text("参考文献条目保留原文，跳过翻译。将向 \(w.library.connection.label) 发送标题、待译段落、摘要片段、章节和少量前文译法，使用订阅额度或产生 API 费用。选择「正文与图表」还会发送图表和公式的原图及其文字，需要支持图片的模型。结果逐批保存，可停止并续译。")
         }
         .alert("翻译图表并重排公式？", isPresented: $confirmVisuals) {
             Button("取消", role: .cancel) {}

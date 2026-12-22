@@ -1,41 +1,15 @@
 import Foundation
 import RegexBuilder
 
-/// Leave the author list, venue and identifiers of a recognized reference on
-/// the Mac. Only the title needs translating. Fall back to the whole entry
-/// for unfamiliar citation styles.
+/// Keep citations, formulas and template identifiers intact during translation.
 struct TranslationText {
-    let prefix: String
-    let suffix: String
     let text: String
     let literals: [String]
 
     init(_ block: Paragraph) {
-        var body = block.original
-        var before = "", after = ""
-        if block.role == .reference, let title = body.firstMatch(of: #/^\[\d+\] .+?[, ]+[“"](.+?)(?=[,.]?[”"])/#) {
-            before = String(body[..<title.1.startIndex])
-            after = String(body[title.1.endIndex...])
-            body = String(title.1)
-        } else if block.role == .reference {
-            let start = body.firstMatch(of: #/^(?:[0-9]+\. .+?:\s+|.+?\p{L}{2}\.\s+(?:(?:19|20)\d\d[a-z]?\.\s+)?|.+?\.\s+(?:19|20)\d\d[a-z]?\.\s+)/#)
-            if let start {
-                let rest = body[start.range.upperBound...]
-                let end = rest.firstMatch(of: #/[.?!]\s+(?=(?:[A-Z]|preprint|arXiv|https?:|(?:19|20)\d\d))|,\s+(?=(?:[A-Z][a-z]+ )?(?:19|20)[0-9]{2}\.)/#)?.range.lowerBound ?? rest.endIndex
-                let title = String(rest[..<end])
-                if title.count > 6 {
-                    before = String(body[..<start.range.upperBound])
-                    after = String(rest[end...])
-                    body = title
-                }
-            }
-        }
-        prefix = before
-        suffix = after
-        // Keep citations, variables and template identifiers attached to
-        // their sentence. The model can reorder whole markers for Chinese.
+        // The model can reorder whole markers for Chinese.
         var parts = [String]()
-        text = body.replacing(Self.literal) { m in
+        text = block.original.replacing(Self.literal) { m in
             parts.append(String(m.output))
             return "⟦\(parts.count)⟧"
         }
@@ -116,6 +90,6 @@ struct TranslationText {
             }
             guard actual == required else { return nil }
         }
-        return prefix + value + suffix
+        return value
     }
 }

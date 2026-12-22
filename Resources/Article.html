@@ -19,9 +19,7 @@ article{width:min(calc(100% - 76px),var(--width));margin:auto}
 .heading{font-size:1.18em}
 .caption{font-size:.9em;line-height:1.48;margin-bottom:1.45em}
 .reference{font-size:.85em;line-height:1.45;margin:0 0 1em;padding-left:1.85em}
-.reference .source,.reference .zh{text-indent:-1.85em}
-.reference .zh{margin-top:.4em}
-.parallel .reference .zh.short{text-indent:0}
+.reference .source{text-indent:-1.85em}
 .parallel .repeated{display:none}
 .tableRow{font-size:.9em;line-height:1.46;margin:0;padding:.84em .3em;border-bottom:1px solid var(--edge)}
 .tableRow .zh{margin-top:.48em}
@@ -279,31 +277,6 @@ function textBlock(el,text,role,columns){
     if(role==='caption' && !/^\s/u.test(text))el.append(' ')
   }
   addText(el,text)
-}
-// Keep the full citation in Chinese-only mode. In parallel mode the
-// unchanged author list and journal are already visible above the title.
-function translatedBlock(el,item){
-  const {role,original,translation}=item
-  el.classList.toggle('repeated',translation===original)
-  if(role==='reference'){
-    const prefix=original.match(/^(?:\[\d+\] .+?[, ]+[“"]|\d+\. .+?:\s+|.+?\p{L}{2}\.\s+(?:(?:19|20)\d\d[a-z]?\.\s+)?|.+?\.\s+(?:19|20)\d\d[a-z]?\.\s+)/u)?.[0]
-    const short=!!prefix && translation.startsWith(prefix) && translation!==original
-    el.classList.toggle('short',short)
-    if(short){
-      let title=translation.slice(prefix.length)
-      const suffix=title.match(/(?:[,.]?[”"]|[.,!?]\s+(?=[A-Z]|arXiv|preprint|https?:|(?:19|20)\d\d\.)).*$/u)?.[0]
-      const tail=suffix&&original.endsWith(suffix)?suffix:''
-      if(tail)title=title.slice(0,-tail.length)
-      el.replaceChildren(make('span','repeated',prefix))
-      addText(el,title)
-      if(tail){
-        const venue=make('span','repeated')
-        addText(venue,tail);el.append(venue)
-      }
-      return
-    }
-  }
-  textBlock(el,translation,role,el.closest('.rowset')?.columns)
 }
 function button(text,action,cb){
   const b=make('button','',text)
@@ -590,6 +563,7 @@ function build(data){
         if(references){part++;references=false}
         references=/^(references|bibliography|参考文献)$/i.test(item.original)
       }
+      if(role==='reference')references=true
       el.dataset.part=part
       el.dataset.page=p;el.dataset.index=i;el.id='p'+p+'-'+i
       if(item.box){
@@ -614,7 +588,7 @@ function build(data){
         const source=make('div','source')
         if(role==='tableRow'&&!item.original.includes(' — '))el.classList.add('group')
         if(role==='body'&&/^[♦■⋆◆▪][^.]{2,80}\.$/u.test(item.original))el.classList.add('eyebrow')
-        const citation=(references||role==='reference') && item.original.match(/^\[?(\d+)[.\]]\s*/)
+        const citation=references && item.original.match(/^\[?(\d+)[.\]]\s*/)
         if(citation){
           el.classList.add('reference')
           source.id='reference-'+part+'-'+citation[1]
@@ -623,13 +597,16 @@ function build(data){
           if(dest)source.id=dest[0]+'-'+part+'-'+dest[1]
         }else if(role==='body'&&/^(?:[–•]|\d+\.)\s+/.test(item.original))el.classList.add('list-item')
         textBlock(source,item.original,role,rowset?.columns);el.append(source)
-        const action=button('译','translate',()=>send('translate',pos(el)))
-        action.className='retranslate';el.append(action)
+        // Old editions can still contain translated titles. Keep only the source and its link target.
+        if(!el.classList.contains('reference')){
+          const action=button('译','translate',()=>send('translate',pos(el)))
+          action.className='retranslate';el.append(action)
+          blocks.push({p,i,role,el,action})
+        }
         if(/[\uFFFD\uE000-\uF8FF]/.test(item.original)){
           const warning=button('部分符号可能缺失，查看原 PDF','pdf',()=>send('pdf',{page:p}))
           warning.className='glyph';el.append(warning)
         }
-        blocks.push({p,i,role,el,action})
       }
       const parent=rowset||section
       parent.append(el)
@@ -639,7 +616,7 @@ function build(data){
 }
 function update(data,settings){
   const position=rememberPosition()
-  if(data&&!blocks.length)build(data)
+  if(data&&!article.childElementCount)build(data)
   for(const view of visuals){
     if(data)paintVisual(view,data[view.p][view.i])
   }
@@ -649,7 +626,8 @@ function update(data,settings){
     if(t && block.last!==t){
       const translated=previous||make('div','zh');translated.lang='zh-CN'
       if(!previous)el.insertBefore(translated,action)
-      translatedBlock(translated,data[p][i])
+      translated.classList.toggle('repeated',t===data[p][i].original)
+      textBlock(translated,t,role,el.closest('.rowset')?.columns)
       el.classList.add('paired');block.last=t
     }
     action.title=t?'重新翻译本段':'翻译本段'

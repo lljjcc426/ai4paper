@@ -66,7 +66,8 @@ struct Paragraph: Codable, Equatable {
     var visual: VisualContent?
     var formulaText: String?
     var isVisual: Bool { box != nil && (role == .figure || role == .table || role == .formula) }
-    var translatable: Bool { box == nil && role != .author && !original.isEmpty }
+    // Keep bibliography entries in the reading order and out of both jobs and progress.
+    var translatable: Bool { box == nil && role != .author && role != .reference && !original.isEmpty }
 }
 
 struct Papers {

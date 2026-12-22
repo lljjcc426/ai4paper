@@ -155,8 +155,8 @@ struct ArticleView: NSViewRepresentable {
                 let anchor = CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
                 let translation = quote.translated == true ? block.original : block.translation
                 reader.target = ReadingTarget(quote: quote, anchor: anchor, manual: !hover, ranges: spans, outlines: hover ? [anchor] : [],
-                                              translation: hover ? translation : nil,
-                                              visualRole: hover && block.isVisual ? block.role : nil,
+                                              translation: hover && block.translatable ? translation : nil,
+                                              blockRole: hover ? block.role : nil,
                                               prefersAbove: body["above"] as? Bool == true)
             case "image":
                 let store = w.files, picture = quote

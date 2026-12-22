@@ -255,6 +255,37 @@ import SwiftUI
     #expect(mode as? String == "p0-18")
 }
 
+@MainActor @Test func referencesStayOriginalAndLinkedInBilingualAndChineseViews() async throws {
+    let store = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    let w = Workspace(files: store)
+    w.reader.bilingual = true
+    let entry = "[7] A. Lee. A small experiment. 2024."
+    w.reader.pages = [[Paragraph(original: "See [7].", translation: "见 [7]。", role: .body),
+                       Paragraph(original: "References", translation: "参考文献", role: .heading),
+                       Paragraph(original: entry, translation: "旧版题名译文", role: .reference),
+                       Paragraph(original: "B. Lee. Another example.", role: .reference)]]
+    let view = ArticleView(paper: .example, workspace: w, reader: w.reader)
+    let coordinator = view.makeCoordinator()
+    let web = view.makeReader(coordinator: coordinator)
+    web.setFrameSize(NSSize(width: 620, height: 520))
+    defer { ArticleView.dismantleNSView(web, coordinator: coordinator) }
+    for _ in 0..<150 where !coordinator.ready { try await Task.sleep(for: .milliseconds(20)) }
+    let result = try await web.evaluateJavaScript("""
+        const item=document.getElementById('reference-0-7')
+        const sourceOnly=()=>Array.from(document.querySelectorAll('.reference')).every(ref=>
+          ref.querySelector('.source').offsetHeight>0 && !ref.querySelector('.zh,.retranslate'))
+        const parallel=sourceOnly() && !!document.querySelector('.heading .zh')
+        update(null,{mode:'chinese',size:18,leading:1.5,width:580})
+        document.querySelector('.body .zh .ref a').click()
+        item.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}))
+        parallel && sourceOnly() && !document.getElementById('return').hidden
+        """)
+    #expect(result as? Bool == true)
+    for _ in 0..<100 where w.reader.target == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(w.reader.target?.quote.text == entry)
+    #expect(w.reader.target?.blockRole == .reference && w.reader.target?.translation == nil)
+}
+
 @MainActor @Test func manualSelectionAcrossPagesOnlyTintsSelectedText() async throws {
     let store = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     defer { try? FileManager.default.removeItem(at: store.root) }

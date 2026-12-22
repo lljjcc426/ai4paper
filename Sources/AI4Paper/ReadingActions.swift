@@ -50,9 +50,9 @@ struct ReadingTarget {
     var ranges: [PaperHighlight] = []
     var outlines: [CGRect] = []
     var translation: String?
-    var visualRole: Paragraph.Role?
+    var blockRole: Paragraph.Role?
     var prefersAbove = false
-    var isImage: Bool { !manual && quote.imageBox != nil && visualRole != .formula && quote.equation == nil }
+    var isImage: Bool { !manual && quote.imageBox != nil && blockRole != .formula && quote.equation == nil }
 }
 
 struct ReadingActions: View {
@@ -105,7 +105,7 @@ struct ReadingActions: View {
 
     private func tools(_ target: ReadingTarget, height: CGFloat) -> some View {
         let q = target.quote
-        let formula = target.visualRole == .formula
+        let formula = target.blockRole == .formula
         return HStack(spacing: 1) {
             if target.isImage {
                 action("提取文字", "text.viewfinder") { panel = "提取文字" }
@@ -130,7 +130,7 @@ struct ReadingActions: View {
                         dismiss()
                         w.translate(paper: paper, only: .init(page: q.page - 1, block: index))
                     }.disabled(w.translating != nil)
-                } else {
+                } else if target.blockRole != .reference {
                     action("翻译", "translate") { panel = "翻译" }
                 }
                 action(copied ? "已复制" : "复制", copied ? "checkmark" : "doc.on.doc") {

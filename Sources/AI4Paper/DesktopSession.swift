@@ -55,7 +55,7 @@ enum DesktopSession {
             if process.isRunning { process.terminate() }
         }
         return try await withTaskCancellationHandler {
-            let info = ["name": "AI4Paper", "version": "0.11.5"]
+            let info = ["name": "AI4Paper", "version": "0.11.6"]
             try send(["id": 1, "method": "initialize",
                       "params": ["clientInfo": info, "capabilities": ["experimentalApi": true]] as JSONObject])
             var thread = ""

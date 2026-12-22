@@ -123,6 +123,20 @@ import Testing
     #expect(result.last?.original.contains("Experimental results.") == true)
 }
 
+@Test func bibliographyCanStartOnTheNextPageAndEndAtAnAppendix() {
+    let heading = "VII. REFERENCES"
+    let previous = Paragraph(original: heading, role: Reflow.role(heading))
+    func line(_ text: String, _ y: Double) -> PDFText.Line {
+        .init(text: text, box: CGRect(x: 80, y: y, width: 320, height: 12))
+    }
+    let blocks = Reflow.layout(lines: [
+        line("Ada Doe. An example study. 2024.", 660),
+        line("Appendix", 610), line("Here we describe the experiments.", 580)
+    ], bounds: CGRect(x: 0, y: 0, width: 600, height: 800), title: "", number: 9, previous: previous)
+    #expect(blocks.map(\.role) == [.reference, .heading, .body])
+    #expect(blocks.filter(\.translatable).map(\.original) == ["Appendix", "Here we describe the experiments."])
+}
+
 @MainActor @Test func importedPaperKeepsItsIndexDiagramAndAllEditionsOnRestart() async throws {
     let files = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent("AI4Paper-test-\(UUID())"))
     defer { try? FileManager.default.removeItem(at: files.root) }
