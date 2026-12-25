@@ -50,16 +50,29 @@ enum Reflow {
             await progress(i + 1)
             guard let page = pdf.page(at: i) else { pages.append(old.indices.contains(i) ? old[i] : []); continue }
             let bounds = page.bounds(for: .cropBox)
+            let analysis = await PageAnalysis.read(page, lines: extracted[i], first: i == 0, compounds: compounds)
             var headerBottom = bounds.maxY - 16
             var lines = extracted[i].filter { line in
                 guard let key = margin(line, bounds) else { return true }
+                // A score such as 7/10 inside a panel is not a page counter.
+                if analysis.panels.contains(where: { $0.contains(line.box.center) }) { return true }
                 let keep = margins[key] == 1 && !line.text.contains(#/^\d+\s*\/\s*\d+$/#)
                 if !keep, line.box.midY > bounds.midY {
                     headerBottom = min(headerBottom, line.box.minY - 5)
                 }
                 return keep
             }
-            let analysis = await PageAnalysis.read(page, lines: extracted[i], first: i == 0, compounds: compounds)
+            // Some journals put the byline notes at the foot of the first
+            // text column, even if the abstract occupies the entire first page.
+            var authorNotes = [String]()
+            if i < 2 {
+                lines.removeAll { line in
+                    guard line.box.midY < bounds.minY + 0.16 * bounds.height,
+                          line.text.contains(#/^(?:\^\{[∗*†‡]\}|[∗*†‡])\s*(?i:equal contribution|corresponding authors?)\.?$/#) else { return false }
+                    authorNotes.append(line.text)
+                    return true
+                }
+            }
             for j in lines.indices where lines[j].text.contains(PageAnalysis.fusedWords) {
                 lines[j].text = analysis.restoreSpacing(lines[j].text)
             }
@@ -90,6 +103,14 @@ enum Reflow {
                 }
             }
             pages.append(blocks)
+            if !authorNotes.isEmpty {
+                let text = authorNotes.joined(separator: "\n")
+                if let author = pages[0].firstIndex(where: { $0.role == .author }) {
+                    pages[0][author].original += "\n" + text
+                } else {
+                    pages[i].append(Paragraph(original: text, role: .author))
+                }
+            }
         }
         joinContinuations(&pages, compounds: compounds)
         reconcileScripts(&pages)
@@ -410,12 +431,27 @@ enum Reflow {
             let bottom = caption.box.maxY + 1
             var top = inserts.values.joined().compactMap(\.box).filter { $0.intersects(span) && $0.minY > bottom }
                 .map(\.minY).min() ?? headerBottom ?? bounds.maxY - 16
+            // Follow adjacent panels up from the caption, including the gap
+            // for subcaptions. A form wrapping the whole page cannot qualify.
+            var artwork = CGRect.null
+            for panel in analysis.panels.sorted(by: { $0.minY < $1.minY }) {
+                let edge = artwork.isNull ? bottom : artwork.maxY
+                if panel.width >= span.width * 0.22, panel.height >= 20,
+                   panel.minX >= span.minX, panel.maxX <= span.maxX,
+                   panel.minY >= bottom - 2, panel.maxY <= top + 2,
+                   panel.minY - edge <= 3 * caption.box.height {
+                    artwork = artwork.union(panel)
+                }
+            }
+            // Keep a preceding rule or shaded paragraph out of full-width panels.
+            if artwork.width > span.width * 0.85 { top = min(top, artwork.maxY + 2) }
             // Even a full line in a narrow column may have only a few words.
             // Follow aligned prose to its short last line, including a broken word.
             let above = nearby.filter { lines[$0].box.midY > bottom }.sorted { lines[$0].box.midY > lines[$1].box.midY }
             var lastBody = [CGFloat: CGRect]()
             for k in above {
                 let line = lines[k], box = line.box
+                if artwork.contains(box.center) || (box.height > box.width && line.text == title) { continue }
                 let margin = flow.startX(line)
                 let label = box.height < caption.box.height * 0.85 || line.text.hasPrefix("“")
                     || line.text.matches(of: #/[_^]\{[^}]*\}/#).count >= 3
@@ -434,7 +470,9 @@ enum Reflow {
             }
             guard top - bottom > 22 else { continue }
             let area = CGRect(x: span.minX, y: bottom, width: span.width, height: top-bottom)
-            guard let crop = analysis.inkBounds(in: area, maxGap: top == (headerBottom ?? bounds.maxY - 16) ? area.height : 32), crop.height > 18 else { continue }
+            let ink = analysis.inkBounds(in: area, maxGap: top == (headerBottom ?? bounds.maxY - 16) ? area.height : 32)
+            let crop = (ink ?? .null).union(artwork.intersection(area))
+            guard !crop.isNull, crop.height > 18 else { continue }
             let labels = nearby.filter {
                 let line = lines[$0]
                 return crop.insetBy(dx: -2, dy: -2).contains(line.box.center) ||
@@ -690,6 +728,7 @@ struct PageAnalysis {
     var paragraphs = [CGRect]()
     var tables = [CGRect]()
     var textRows = [CGRect: [Paragraph]]()
+    var panels = [CGRect]()
     var raster: CGContext?
     var bounds: CGRect = .zero
 
@@ -705,8 +744,11 @@ struct PageAnalysis {
         c.scaleBy(x: scale, y: scale)
         c.setFillColor(gray: 1, alpha: 1)
         c.fill(CGRect(origin: .zero, size: b.size))
-        page.draw(with: .cropBox, to: c)
-        var result = PageAnalysis(raster: c, bounds: b)
+        let artwork = PDFArtwork(page)
+        artwork.draw(page, to: c)
+        // A page-sized form is a document wrapper, not an illustration.
+        let panels = artwork.panels.filter { $0.height < b.height * 0.9 && $0.height >= 20 && $0.width >= 50 }
+        var result = PageAnalysis(panels: panels, raster: c, bounds: b)
         guard needsStructure, let image = c.makeImage() else { return result }
         if #available(macOS 26, *), let document = try? await RecognizeDocumentsRequest().perform(on: image).first?.document {
             func rect(_ region: NormalizedRegion) -> CGRect {

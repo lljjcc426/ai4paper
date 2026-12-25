@@ -229,7 +229,9 @@ extension Reflow {
             let detail = rhs.filter(inRow)
             let nextGroup = label.dropFirst().first { $0.box.midY < (detail.last?.box.midY ?? 0) - 5 && top - $0.box.midY > $0.box.height * 1.45 }
             let key = join(label.filter { $0.box.midY != nextGroup?.box.midY })
-            rows.append(Paragraph(original: key + " — " + join(detail), role: .tableRow))
+            if !key.isEmpty || !detail.isEmpty {
+                rows.append(Paragraph(original: key + " — " + join(detail), role: .tableRow))
+            }
             if let nextGroup { rows.append(Paragraph(original: nextGroup.text, role: .tableRow)) }
         }
         let box = cells.reduce(CGRect.null) { $0.union($1.box) }.insetBy(dx: -6, dy: -7).intersection(bounds)

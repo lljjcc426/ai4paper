@@ -117,7 +117,7 @@ struct Papers {
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -box.minX, y: -box.minY)
-        page.draw(with: .cropBox, to: context)
+        PDFArtwork(page).draw(page, to: context)
         guard let cgImage = context.makeImage(),
               let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
             throw ReadingError("无法生成选区图片。")

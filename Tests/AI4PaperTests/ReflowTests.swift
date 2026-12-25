@@ -312,6 +312,25 @@ import Testing
     #expect(pages[0].first?.original == "The comparison of the two configurations is shown in the table.")
 }
 
+@Test func stackedDiagramKeepsLongLabelsInsideTheFigure() {
+    let bounds = CGRect(x: 0, y: 0, width: 600, height: 800)
+    let upper = CGRect(x: 125, y: 621, width: 350, height: 70)
+    let lower = CGRect(x: 70, y: 465, width: 460, height: 135)
+    let text = "An ordinary paragraph above the illustration."
+    let lines = [
+        PDFText.Line(text: text, box: CGRect(x: 70, y: 706, width: 460, height: 10)),
+        .init(text: "INPUT", box: CGRect(x: 160, y: 660, width: 50, height: 10)),
+        .init(text: "A long sentence embedded in an illustration.", box: CGRect(x: 70, y: 550, width: 320, height: 10)),
+        .init(text: "Outcome", box: CGRect(x: 170, y: 480, width: 80, height: 10)),
+        .init(text: "Figure 1: Two panels.", box: CGRect(x: 70, y: 440, width: 460, height: 10))
+    ]
+    let blocks = Reflow.layout(lines: lines, bounds: bounds, title: "", number: 2,
+                               analysis: PageAnalysis(panels: [bounds, upper, lower], bounds: bounds))
+    #expect(blocks.map(\.role) == [.body, .figure, .caption])
+    #expect(blocks.first?.original == text)
+    #expect(blocks.first { $0.role == .figure }?.box == lower.union(upper))
+}
+
 @Test(arguments: [false, true]) func narrowProseAndCenteredCaptionsDoNotSetFigureWidth(spanning: Bool) throws {
     let bounds = CGRect(x: 0, y: 0, width: 600, height: 800)
     let raster = try #require(CGContext(data: nil, width: 600, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
@@ -329,9 +348,10 @@ import Testing
     }
     let figure = CGRect(x: 65, y: 495, width: spanning ? 470 : 210, height: 130)
     raster.fill(figure)
+    lines.append(.init(text: "Diagram title", box: CGRect(x: 68, y: 530, width: 9, height: 60)))
     lines.append(.init(text: "left      middle      right", box: CGRect(x: 66, y: 590, width: figure.width - 2, height: 10)))
     lines.append(.init(text: "Figure 1: Overview.", box: CGRect(x: figure.midX - 65, y: 470, width: 130, height: 10)))
-    let blocks = Reflow.layout(lines: lines, bounds: bounds, title: "", number: 2,
+    let blocks = Reflow.layout(lines: lines, bounds: bounds, title: "Diagram title", number: 2,
                                analysis: PageAnalysis(raster: raster, bounds: bounds))
     let crop = try #require(blocks.first { $0.role == .figure }?.box)
     #expect(crop.contains(figure) && crop.height < 140)
