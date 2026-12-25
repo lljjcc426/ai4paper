@@ -114,6 +114,7 @@ private struct PaperCommands: Commands {
             Button("打开 PDF…") { workspace.selectFiles() }.keyboardShortcut("o")
             Button("我的书库") { workspace.shelf = .all }.keyboardShortcut("l")
             if workspace.shelf != nil {
+                Button("新建文件夹…") { workspace.editing = .newFolder(parent: workspace.shelf?.folderID) }.keyboardShortcut("n", modifiers: [.command, .option])
                 Button("搜索书库") { workspace.focusLibrarySearch += 1 }.keyboardShortcut("f")
             }
         }
@@ -334,6 +335,12 @@ struct RootView: View {
         .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $w.settings) { ModelPanel().environment(workspace) }
         .sheet(item: $w.editing) { item in EditPanel(item: item).environment(workspace) }
+        .sheet(item: $w.filing) { folder in FolderPicker(folder: folder).environment(workspace) }
+        .alert(w.libraryRemoval?.title ?? "", isPresented: Binding(get: { w.libraryRemoval != nil },
+               set: { if !$0 { w.libraryRemoval = nil } }), presenting: w.libraryRemoval) { request in
+            Button("取消", role: .cancel) {}
+            Button(request.action, role: .destructive) { w.remove(request) }
+        } message: { Text($0.detail) }
         .alert("删除这段对话？", isPresented: Binding(get: { w.removing != nil }, set: { if !$0 { w.removing = nil } }),
                presenting: w.removing) { conversation in
             Button("取消", role: .cancel) {}

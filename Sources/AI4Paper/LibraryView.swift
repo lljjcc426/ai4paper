@@ -12,8 +12,9 @@ struct Sidebar: View {
     @Environment(Workspace.self) private var w
     @LocalState private var archived = false
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
-    private var papers: [Paper] { w.library.papers.filter { !$0.archived } }
+    private var papers: [Paper] { w.library.papers.filter(\.inLibrary) }
     @LocalState private var expanded: Set<UUID> = []
+    @LocalState private var collapsed: Set<UUID> = []
     @LocalState private var query = ""
     private var search: String { query.trimmed }
     private var projects: [Paper] { w.library.projects }
@@ -47,7 +48,8 @@ struct Sidebar: View {
             if ($0.pinned == true) != ($1.pinned == true) { return $0.pinned == true }
             return $0.updated > $1.updated
         }
-        return Dictionary(grouping: items, by: \.projectID)
+        let available = Set(projects.map(\.id))
+        return Dictionary(grouping: items) { $0.projectID.flatMap { available.contains($0) ? $0 : nil } }
     }
 
     var body: some View {
@@ -64,29 +66,15 @@ struct Sidebar: View {
             }.padding(.horizontal, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    section("文件夹", add: !w.library.folders.isEmpty)
+                    section("文件夹", add: true)
                     if w.library.folders.isEmpty {
-                        Button { w.editing = .newFolder } label: {
-                            Label("新建文件夹", systemImage: "folder.badge.plus")
-                                .font(.system(size: 13)).foregroundStyle(.secondary)
-                                .padding(.leading, 11).frame(maxWidth: .infinity, alignment: .leading).frame(height: 31)
-                        }.buttonStyle(HoverButton())
+                        row("新建文件夹", icon: "folder.badge.plus", active: false, small: true) { w.editing = .newFolder() }
                     }
-                    ForEach(w.library.folders) { folder in
-                        row(folder.name, icon: "folder", active: w.shelf == .folder(folder.id),
-                            trailing: String(papers.filter { $0.folder == folder.id }.count)) { w.shelf = .folder(folder.id) }
-                            .contextMenu {
-                                Button("重命名") { w.editing = .folder(folder) }
-                                Button("移除文件夹，保留论文") {
-                                    for i in w.library.papers.indices where w.library.papers[i].folder == folder.id {
-                                        w.library.papers[i].folder = nil
-                                    }
-                                    w.library.folders.removeAll { $0.id == folder.id }
-                                    w.shelf = .all
-                                    w.save()
-                                }
-                            }
+                    ForEach(w.library.folderRows(collapsed: collapsed)) { folder in
+                        FolderLine(row: folder, collapsed: $collapsed)
                     }
+                    row("未分类", icon: "tray", active: w.shelf == .unfiled,
+                        trailing: String(papers.filter { $0.folder == nil }.count), small: true) { w.shelf = .unfiled }
                     HStack(spacing: 3) {
                         Text(archived ? "已归档会话" : "论文项目").font(.system(size: 11.5, weight: .semibold))
                         Spacer()
@@ -130,9 +118,12 @@ struct Sidebar: View {
                                  startPoint: .top, endPoint: .bottom))
             Divider().padding(.horizontal, 16).padding(.vertical, 6)
             VStack(spacing: 1) {
-                if w.library.papers.contains(where: \.archived) {
+                if w.library.papers.contains(where: Shelf.archived.contains) {
                     row("已归档论文", icon: "archivebox", active: w.shelf == .archived, small: true) { w.shelf = .archived }
                 }
+                let trashed = w.library.papers.filter(Shelf.trash.contains).count
+                row("回收站", icon: "trash", active: w.shelf == .trash,
+                    trailing: trashed == 0 ? "" : String(trashed), small: true) { w.shelf = .trash }
                 row("阅读示例", icon: "book.pages", active: w.opened?.isExample == true && w.shelf == nil, small: true) {
                     w.show(.example, attach: true, startNew: true)
                 }
@@ -151,6 +142,13 @@ struct Sidebar: View {
             }.padding(.horizontal, 11).padding(.bottom, 13)
         }
         .animation(reducedMotion ? nil : .snappy(duration: 0.2), value: w.shelf)
+        .onChange(of: w.shelf) {
+            var parent = w.shelf?.folderID
+            while let id = parent {
+                collapsed.remove(id)
+                parent = w.library.folders.first(where: { $0.id == id })?.parent
+            }
+        }
         .onChange(of: w.chat.projectID, initial: true) {
             if let id = w.chat.projectID { expanded.insert(id) }
         }
@@ -232,7 +230,7 @@ struct Sidebar: View {
         HStack {
             Text(text).font(.system(size: 11.5, weight: .semibold))
             Spacer()
-            if add { IconButton("plus", "新建文件夹", size: 12) { w.editing = .newFolder } }
+            if add { IconButton("plus", "新建文件夹", size: 12) { w.editing = .newFolder() } }
         }.foregroundStyle(.secondary).padding(.leading, 11).padding(.trailing, 4).frame(height: 24).padding(.top, 16)
     }
 
@@ -296,6 +294,8 @@ struct LibraryView: View {
     @Environment(Workspace.self) private var w
     @LocalState private var search = ""
     @LocalState private var sort = "最近添加"
+    @LocalState private var selecting = false
+    @LocalState private var selection = Set<UUID>()
     @AppStorage("libraryGrid") private var grid = false
     @FocusState private var searching: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -304,20 +304,15 @@ struct LibraryView: View {
         switch shelf {
         case .all: return "我的书库"
         case .starred: return "星标论文"
+        case .unfiled: return "未分类"
+        case .trash: return "回收站"
         case .folder(let id): return w.library.folders.first { $0.id == id }?.name ?? "文件夹"
         case .archived: return "已归档"
         }
     }
     var filtered: [Paper] {
         w.library.papers.filter { paper in
-            guard search.trimmed.isEmpty || [paper.title, paper.authors, paper.filename].joined(separator: " ").localizedCaseInsensitiveContains(search.trimmed) else { return false }
-            if shelf == .archived { return paper.archived }
-            if paper.archived { return false }
-            switch shelf {
-            case .starred: return paper.starred
-            case .folder(let id): return paper.folder == id
-            default: return true
-            }
+            shelf.contains(paper) && paper.matches(search)
         }.sorted { a, b in
             switch sort {
             case "标题": return a.title.localizedStandardCompare(b.title) == .orderedAscending
@@ -373,22 +368,31 @@ struct LibraryView: View {
                 GlassSegments(items: [.init("列表视图", symbol: "list.bullet"), .init("封面视图", symbol: "square.grid.2x2")],
                               index: grid ? 1 : 0, width: 35) { grid = $0 == 1 }
                 searchBar
-                GlassAction(text: "导入 PDF", icon: "plus", prominent: true) { w.selectFiles(attach: false) }
-                    .fixedSize()
+                if shelf != .trash {
+                    GlassAction(text: w.choosingPDF ? "选择中…" : "导入 PDF", icon: "plus", prominent: true) {
+                        w.selectFiles(attach: false)
+                    }.fixedSize().disabled(w.choosingPDF)
+                }
             }
             Divider().opacity(0.6)
+            organizationBar(papers)
+                .font(.system(size: 13, weight: .medium))
+                .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 5)
             if papers.isEmpty {
                 VStack(spacing: 14) {
                     Spacer()
-                    Image(systemName: search.isEmpty ? "books.vertical" : "magnifyingglass")
+                    Image(systemName: !search.isEmpty ? "magnifyingglass" : shelf == .trash ? "trash" : shelf.folderID == nil ? "books.vertical" : "folder")
                         .font(.system(size: 41, weight: .light)).foregroundStyle(Color.inkBlue)
-                    Text(!search.isEmpty ? "没有匹配的论文" : shelf == .starred ? "还没有星标论文" : "这里还没有论文")
+                    Text(!search.isEmpty ? "没有匹配的论文" : emptyTitle)
                         .font(.system(size: 21, weight: .semibold))
-                    Text(!search.isEmpty ? "换个标题、作者或文件名试试" : shelf == .starred ? "在书库点亮星标，常读的论文就会出现在这里。" : "将 PDF 拖到这里，或从 Mac 选择文件。")
-                        .foregroundStyle(.secondary)
-                    if search.isEmpty && shelf != .starred {
+                    if !search.isEmpty {
+                        Text("换个标题、作者或文件名试试").foregroundStyle(.secondary)
+                    } else if let folder = currentFolder {
+                        Text("从现有书库挑选论文，或将 PDF 拖到这里。").foregroundStyle(.secondary)
+                        GlassAction(text: "从书库添加", icon: "books.vertical", prominent: true) { w.filing = folder }
+                    } else if shelf == .all {
+                        Text("将 PDF 拖到这里，或从 Mac 选择文件。").foregroundStyle(.secondary)
                         GlassAction(text: "选择 PDF 文件", icon: "doc.badge.plus") { w.selectFiles(attach: false) }
-                            .padding(.top, 5)
                     }
                     Spacer()
                     Spacer()
@@ -397,7 +401,7 @@ struct LibraryView: View {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(grid ? .adaptive(minimum: 198, maximum: 286) : .flexible(), spacing: 20)], spacing: grid ? 26 : 0) {
                         ForEach(papers) { paper in
-                            LibraryItem(paper: paper, grid: grid)
+                            LibraryItem(paper: paper, grid: grid, selecting: selecting, selected: $selection)
                         }
                     }.padding(.horizontal, 18).padding(.top, grid ? 12 : 3).padding(.bottom, 24)
                         .animation(reduced ? nil : .snappy(duration: 0.28), value: grid)
@@ -405,7 +409,94 @@ struct LibraryView: View {
             }
         }
         .background(Color.sheet)
-        .onChange(of: shelf) { search = "" }
+        .onChange(of: shelf) { search = ""; selecting = false; selection.removeAll() }
+        .onChange(of: papers.map(\.id)) { _, visible in
+            selection.formIntersection(visible)
+            if visible.isEmpty { selecting = false }
+        }
+        .onChange(of: selecting) { if !selecting { selection.removeAll() } }
+    }
+
+    private var currentFolder: Folder? { w.library.folders.first { $0.id == shelf.folderID } }
+
+    private var emptyTitle: String {
+        switch shelf {
+        case .trash: return "回收站为空"
+        case .starred: return "还没有星标论文"
+        case .unfiled: return "没有未分类的论文"
+        case .archived: return "没有已归档的论文"
+        default: return "这里还没有论文"
+        }
+    }
+
+    @ViewBuilder private func organizationBar(_ papers: [Paper]) -> some View {
+        HStack(spacing: 12) {
+            if selecting {
+                let all = selection.count == papers.count
+                Button(all ? "取消全选" : "全选") {
+                    selection = all ? [] : Set(papers.map(\.id))
+                }
+                Text("已选 \(selection.count) 篇").foregroundStyle(.secondary).monospacedDigit()
+                Divider().frame(height: 17)
+                Group {
+                    if shelf == .trash {
+                        Button("恢复", systemImage: "arrow.uturn.backward") { w.editPapers(selection) { $0.trashedAt = nil } }
+                        Button("彻底移除", systemImage: "trash", role: .destructive) { w.libraryRemoval = .purge(selection) }
+                    } else {
+                        FilingMenu(ids: selection).menuStyle(.borderlessButton).fixedSize()
+                        if let folder = currentFolder {
+                            Button("移出文件夹", systemImage: "folder.badge.minus") {
+                                w.editPapers(selection) { $0.folderIDs.removeAll { $0 == folder.id } }
+                            }
+                        }
+                        Button("删除", systemImage: "trash", role: .destructive) { w.libraryRemoval = .trash(selection) }
+                            .tint(.red)
+                    }
+                }.disabled(selection.isEmpty)
+                Spacer(minLength: 0)
+            } else if shelf == .trash {
+                Text("恢复后论文会回到原来的位置，彻底移除后无法在应用内恢复。").foregroundStyle(.secondary)
+                Spacer()
+                if !papers.isEmpty && search.isEmpty {
+                    Button("清空回收站…", role: .destructive) { w.libraryRemoval = .purge(Set(papers.map(\.id))) }
+                }
+            } else {
+                if let folder = currentFolder {
+                    Button("从书库添加", systemImage: "books.vertical") { w.filing = folder }
+                    Menu { FolderActions(folder: folder) } label: { Label("管理", systemImage: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).fixedSize()
+                }
+                Button(currentFolder == nil ? "新建文件夹" : "新建子文件夹", systemImage: "folder.badge.plus") {
+                    w.editing = .newFolder(parent: shelf.folderID)
+                }
+                if shelf == .all || currentFolder != nil {
+                    Divider().frame(height: 19)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            if shelf == .all {
+                                Button { w.shelf = .unfiled } label: {
+                                    Label("未分类 \(w.library.papers.filter(Shelf.unfiled.contains).count)", systemImage: "tray")
+                                        .padding(.horizontal, 10).frame(height: 32)
+                                        .background(Color.rail, in: RoundedRectangle(cornerRadius: 9))
+                                }.buttonStyle(HoverButton(radius: 9))
+                            }
+                            ForEach(w.library.folders.filter { $0.parent == shelf.folderID }) { folder in
+                                FolderChip(folder: folder)
+                            }
+                            if w.library.folders.isEmpty {
+                                Text("新建后，可拖入论文或多选整理").font(.system(size: 12)).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.frame(height: 34)
+                }
+                Spacer(minLength: 0)
+            }
+            if selecting || !papers.isEmpty {
+                Button(selecting ? "完成" : "多选整理", systemImage: selecting ? "checkmark" : "checkmark.circle") {
+                    selecting.toggle()
+                }
+            }
+        }.buttonStyle(.borderless).frame(height: 34)
     }
 }
 
@@ -413,20 +504,35 @@ struct PaperMenu: View {
     @Environment(Workspace.self) private var w
     let paper: Paper
     var body: some View {
-        Button("新建论文对话") { w.newChat(in: paper) }
-        Button("打开论文") { w.show(paper, attach: true, startNew: true) }
-        Button("添加到当前对话") { w.show(paper, attach: true) }
-        Button(paper.starred ? "取消星标" : "添加星标") { w.updatePaper(paper.id) { $0.starred.toggle() } }
-        Divider()
-        Button("编辑题录…") { w.editing = .paper(paper) }
-        Menu("移到文件夹") {
-            Button("未分类") { w.updatePaper(paper.id) { $0.folder = nil } }
-            ForEach(w.library.folders) { folder in
-                Button(folder.name) { w.updatePaper(paper.id) { $0.folder = folder.id } }
+        if paper.trashedAt != nil {
+            Button("恢复论文", systemImage: "arrow.uturn.backward") { w.updatePaper(paper.id) { $0.trashedAt = nil } }
+            Button("彻底移除…", systemImage: "trash", role: .destructive) { w.libraryRemoval = .purge([paper.id]) }
+        } else {
+            Button("新建论文对话", systemImage: "plus.bubble") { w.newChat(in: paper) }
+            Button("打开论文", systemImage: "doc.richtext") { w.show(paper, attach: true, startNew: true) }
+            Button("添加到当前对话") { w.show(paper, attach: true) }
+            Button(paper.starred ? "取消星标" : "添加星标", systemImage: "star") { w.updatePaper(paper.id) { $0.starred.toggle() } }
+            Divider()
+            FilingMenu(ids: [paper.id])
+            if let id = w.shelf?.folderID, paper.folderIDs.contains(id) {
+                Button("移出当前文件夹", systemImage: "folder.badge.minus") {
+                    w.updatePaper(paper.id) { $0.folderIDs.removeAll { $0 == id } }
+                }
             }
+            if !w.library.folders.isEmpty {
+                Menu("移到单个文件夹") {
+                    Button("未分类") { w.updatePaper(paper.id) { $0.folderIDs = [] } }
+                    ForEach(w.library.folderRows()) { row in
+                        Button(row.path) { w.updatePaper(paper.id) { $0.folderIDs = [row.id]; $0.archived = false } }
+                    }
+                }
+            }
+            Button("编辑题录…", systemImage: "pencil") { w.editing = .paper(paper) }
+            Button("在访达中显示副本") { NSWorkspace.shared.activateFileViewerSelecting([w.files.url(paper.id)]) }
+            Divider()
+            Button(paper.archived ? "移回书库" : "归档", systemImage: "archivebox") { w.updatePaper(paper.id) { $0.archived.toggle() } }
+            Button("删除论文…", systemImage: "trash", role: .destructive) { w.libraryRemoval = .trash([paper.id]) }
         }
-        Button("在访达中显示副本") { NSWorkspace.shared.activateFileViewerSelecting([w.files.url(paper.id)]) }
-        Button(paper.archived ? "移回书库" : "归档") { w.updatePaper(paper.id) { $0.archived.toggle() } }
     }
 }
 
@@ -434,6 +540,9 @@ struct LibraryItem: View {
     @Environment(Workspace.self) private var w
     let paper: Paper
     let grid: Bool
+    let selecting: Bool
+    @Binding var selected: Set<UUID>
+    private var chosen: Bool { selected.contains(paper.id) }
     @LocalState private var thumb: NSImage?
     @LocalState private var hover = false
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -444,18 +553,23 @@ struct LibraryItem: View {
                     preview.frame(height: 193).scaleEffect(hover && !reduced ? 1.03 : 1).padding(.vertical, 14).frame(maxWidth: .infinity)
                         .background(LinearGradient(colors: [Color.inkBlue.opacity(0.045),Color.rail], startPoint: .topLeading, endPoint: .bottomTrailing),
                                     in: RoundedRectangle(cornerRadius: 16))
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).disabled(!selecting && paper.trashedAt != nil)
             }
             HStack(spacing: 12) {
+                if selecting && !grid { selectButton }
                 Button { open() } label: {
                     HStack(spacing: 17) {
                         if !grid { preview.frame(width: 50, height: 64) }
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(paper.title).font(.system(size: 14, weight: .semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                            Text(paper.title).font(.system(size: 14, weight: .semibold))
+                                .lineLimit(2, reservesSpace: grid).multilineTextAlignment(.leading)
                             if !grid { Text(paper.authors.ifEmpty(paper.filename)).lineLimit(1).foregroundStyle(.secondary) }
                             HStack(spacing: 8) {
                                 if let folder = w.library.folders.first(where: { $0.id == paper.folder }) {
-                                    Label(folder.name, systemImage: "folder").lineLimit(1).foregroundStyle(Color.inkBlue)
+                                    let extra = paper.folderIDs.count - 1
+                                    Label(folder.name + (extra == 0 ? "" : " +\(extra)"), systemImage: "folder")
+                                        .lineLimit(1).foregroundStyle(Color.inkBlue)
+                                        .help(w.library.folderRows().filter { paper.folderIDs.contains($0.id) }.map(\.path).joined(separator: "\n"))
                                 }
                                 Text(paper.opened == nil ? "\(paper.pageCount) 页" : "读至 \(paper.page) / \(paper.pageCount) 页").lineLimit(1)
                                 if !grid { Text(paper.added, style: .date) }
@@ -463,29 +577,54 @@ struct LibraryItem: View {
                         }
                         Spacer(minLength: 0)
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain).help(paper.title)
-                if !grid {
+                }.buttonStyle(.plain).disabled(!selecting && paper.trashedAt != nil).help(paper.title)
+                if !grid && paper.trashedAt == nil && !selecting {
+                    IconButton("trash", "删除论文", size: 13) { w.libraryRemoval = .trash([paper.id]) }
+                        .foregroundStyle(.secondary)
                     IconButton("plus.bubble", "添加到当前对话") { w.show(paper, attach: true) }
                     IconButton(paper.starred ? "star.fill" : "star", "切换星标") { w.updatePaper(paper.id) { $0.starred.toggle() } }
                         .foregroundStyle(paper.starred ? Color.orange : Color.secondary)
                 }
-                Menu { PaperMenu(paper: paper) } label: { Image(systemName: "ellipsis").frame(width: 26, height: 28).accessibilityLabel("论文操作") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            }
-            HStack(spacing: grid ? 3 : 12) {
-                edition("PDF", "doc.richtext", style: nil, saved: true)
-                edition(w.layoutProgress[paper.id] != nil ? "重排中" : "AI 重排", "wand.and.stars",
-                        style: .original, saved: paper.reflow != nil)
-                edition("AI 翻译", "translate", style: .parallel, saved: (paper.reflow?.translated ?? 0) > 0)
-                if !grid, let summary = paper.reflow, summary.translated > 0 || w.translating == paper.id {
-                    Label(summary.complete ? "已译全文" : "已译 \(summary.translated) / \(summary.total) 段",
-                          systemImage: summary.complete ? "checkmark.circle" : "circle.dashed")
-                        .font(.caption).foregroundStyle(.secondary)
+                if !selecting {
+                    Menu { PaperMenu(paper: paper) } label: {
+                        Image(systemName: "ellipsis").frame(width: 26, height: 28).accessibilityLabel("论文操作")
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 }
-                Spacer(minLength: 0)
-            }.padding(.leading, grid ? 0 : 67)
+            }
+            if selecting {
+                if grid { Text(chosen ? "已选择" : "点击选择").font(.caption).foregroundStyle(.secondary) }
+            } else if paper.trashedAt != nil {
+                Button("恢复论文", systemImage: "arrow.uturn.backward") { w.updatePaper(paper.id) { $0.trashedAt = nil } }
+                    .buttonStyle(.borderless).padding(.leading, grid ? 0 : 67)
+            } else {
+                HStack(spacing: grid ? 3 : 12) {
+                    edition("PDF", "doc.richtext", style: nil, saved: true)
+                    edition(w.layoutProgress[paper.id] != nil ? "重排中" : "AI 重排", "wand.and.stars",
+                            style: .original, saved: paper.reflow != nil)
+                    edition("AI 翻译", "translate", style: .parallel, saved: (paper.reflow?.translated ?? 0) > 0)
+                    if !grid, let summary = paper.reflow, summary.translated > 0 || w.translating == paper.id {
+                        Label(summary.complete ? "已译全文" : "已译 \(summary.translated) / \(summary.total) 段",
+                              systemImage: summary.complete ? "checkmark.circle" : "circle.dashed")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }.padding(.leading, grid ? 0 : 67)
+            }
         }.padding(.horizontal, 9).padding(.vertical, 10)
-            .background(hover && !grid ? Color.primary.opacity(0.045) : .clear, in: RoundedRectangle(cornerRadius: 13))
+            .background(chosen ? Color.inkBlue.opacity(0.07) : hover && !grid ? Color.primary.opacity(0.045) : .clear,
+                        in: RoundedRectangle(cornerRadius: 13))
+            .overlay { if chosen { RoundedRectangle(cornerRadius: 13).strokeBorder(Color.inkBlue, lineWidth: 1.5).allowsHitTesting(false) } }
+            .overlay(alignment: .topLeading) { if selecting && grid { selectButton.padding(13) } }
+            .overlay(alignment: .topTrailing) {
+                if grid && hover && !selecting && paper.trashedAt == nil {
+                    IconButton("trash", "删除论文", size: 13) { w.libraryRemoval = .trash([paper.id]) }
+                        .background(Color.sheet, in: Circle()).padding(14)
+                }
+            }
+            .draggable(PaperDrag(ids: paper.trashedAt != nil ? [] : chosen ? selected : [paper.id])) {
+                Label(chosen && selected.count > 1 ? "\(selected.count) 篇论文" : paper.title, systemImage: "doc.richtext")
+                    .lineLimit(1).padding(10).frame(maxWidth: 240).background(Color.sheet, in: RoundedRectangle(cornerRadius: 10))
+            }
             .onHover { hover = $0 }
             .animation(reduced ? nil : .easeOut(duration: 0.16), value: hover)
             .overlay(alignment: .bottom) {
@@ -520,5 +659,16 @@ struct LibraryItem: View {
             else { Image(systemName: "doc.text").foregroundStyle(.secondary) }
         }
     }
-    private func open() { w.show(paper, attach: true, startNew: true) }
+    private var selectButton: some View {
+        Button { open() } label: {
+            Image(systemName: chosen ? "checkmark.circle.fill" : "circle").font(.system(size: 19))
+                .foregroundStyle(chosen ? Color.inkBlue : .secondary).background(Color.sheet, in: Circle()).frame(width: 25,height: 25)
+        }.buttonStyle(.plain).accessibilityLabel(chosen ? "取消选择" : "选择论文")
+    }
+
+    private func open() {
+        if selecting {
+            if chosen { selected.remove(paper.id) } else { selected.insert(paper.id) }
+        } else if paper.trashedAt == nil { w.show(paper, attach: true, startNew: true) }
+    }
 }

@@ -28,6 +28,18 @@ struct Paper: Identifiable, Codable, Equatable {
     var pageCount: Int
     var characters: Int?
     var folder: UUID?
+    var additionalFolders: [UUID]?
+    var trashedAt: Date?
+
+    // Keep the first folder in the original index field so old libraries open unchanged.
+    var folderIDs: [UUID] {
+        get { [folder].compactMap { $0 } + (additionalFolders ?? []) }
+        set {
+            folder = newValue.first
+            additionalFolders = newValue.count > 1 ? Array(newValue.dropFirst()) : nil
+        }
+    }
+    var inLibrary: Bool { !archived && trashedAt == nil }
     var starred = false
     var archived = false
     var page = 1

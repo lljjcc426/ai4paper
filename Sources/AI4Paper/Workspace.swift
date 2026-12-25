@@ -4,11 +4,11 @@ import PDFKit
 import UniformTypeIdentifiers
 
 enum Shelf: Equatable {
-    case all, starred, folder(UUID), archived
+    case all, starred, unfiled, folder(UUID), archived, trash
 }
 
 enum EditTarget: Identifiable {
-    case newFolder, folder(Folder), paper(Paper), chat(Conversation)
+    case newFolder(parent: UUID? = nil, papers: Set<UUID> = []), folder(Folder), paper(Paper), chat(Conversation)
     var id: String {
         switch self {
         case .newFolder: return "new"
@@ -117,7 +117,10 @@ final class Workspace {
     var settings = false
     var editing: EditTarget?
     var removing: Conversation?
+    var libraryRemoval: LibraryRemoval?
+    var filing: Folder?
     var error: String?
+    private(set) var choosingPDF = false
     var importProgress: String? {
         get { shared.importProgress }
         set { shared.importProgress = newValue }
@@ -337,6 +340,7 @@ final class Workspace {
         copy.id = UUID()
         copy.name = "分叉 · " + item.title
         copy.branchedFrom = item.id
+        copy.versions = nil
         copy.unread = nil
         copy.pinned = nil
         copy.archived = nil
@@ -483,12 +487,28 @@ final class Workspace {
     }
 
     func selectFiles(attach: Bool = true) {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.allowsMultipleSelection = true
-        panel.prompt = attach ? "添加论文" : "导入书库"
-        panel.begin { result in
-            if result == .OK { self.importPDFs(panel.urls, attach: attach) }
+        guard !choosingPDF else { return }
+        // An update can unlink the running binary even though a new file exists at
+        // Bundle.main.executableURL. AppKit stalls connecting to the picker in that case.
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        if proc_pidpath(getpid(), &path, UInt32(path.count)) <= 0, errno == ENOENT {
+            error = "macOS 找不到当前运行的 AI4Paper 程序文件。请按 ⌘Q 退出后重新打开，或将 PDF 直接拖入窗口。"
+            return
+        }
+
+        choosingPDF = true
+        Task {
+            defer { choosingPDF = false }
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.pdf]
+            panel.allowsMultipleSelection = true
+            panel.prompt = attach ? "添加论文" : "导入书库"
+            let result = await panel.begin()
+            if result == .OK {
+                importPDFs(panel.urls, attach: attach)
+            } else if result != .cancel {
+                error = "无法打开文件选择窗口。请重试，或将 PDF 直接拖入窗口。"
+            }
         }
     }
 
@@ -522,7 +542,10 @@ final class Workspace {
                         }.value
                         if let i = library.papers.firstIndex(where: { $0.id == paper.id }) {
                             library.papers[i].archived = false
-                            if let folder = batch.folder { library.papers[i].folder = folder }
+                            library.papers[i].trashedAt = nil
+                            if let folder = batch.folder, !library.papers[i].folderIDs.contains(folder) {
+                                library.papers[i].folderIDs.append(folder)
+                            }
                         } else {
                             library.papers.append(paper)
                         }
@@ -558,13 +581,36 @@ final class Workspace {
                          excerpt: (paper.characters ?? 2500) > Prompt.budget(count: chat.attachments.count))
     }
 
-    func send(retry: Bool = false) {
-        guard reply == nil, !attaching, !retry || chat.messages.last?.isAnswer == false else { return }
-        if !retry {
+    func selectVersion(_ version: Int, of id: UUID) {
+        guard reply == nil else { return }
+        chat.selectVersion(version, of: id)
+        replyErrors[chat.id] = nil
+        save()
+    }
+
+    // Editing and retrying both reuse the original paper scope. Never consume
+    // or append to the independent draft at the bottom of the transcript.
+    @discardableResult
+    func send(retry: Bool = false, edit: (id: UUID, text: String)? = nil) -> Bool {
+        guard reply == nil, !attaching else { return false }
+        if retry || edit != nil {
+            guard let id = edit?.id ?? chat.messages.last?.id,
+                  let index = chat.messages.lastIndex(where: { $0.id == id }), !chat.messages[index].isAnswer else { return false }
+            let original = chat.messages[index]
+            if original.answerSources.contains(where: { library.paper($0.id) == nil }) {
+                error = "这条消息引用的论文已移除，请先从回收站恢复或重新提问。"
+                return false
+            }
+            if let edit {
+                let text = edit.text.trimmed
+                guard !text.isEmpty else { return false }
+                chat.replaceQuestion(at: index, with: text)
+            }
+        } else {
             var question = chat.draft.trimmed
             if question.isEmpty && !chat.quotes.isEmpty { question = "请用通俗的中文解释引用的内容。" }
             if question.isEmpty && !attachments.isEmpty { question = "请概括论文的核心问题、方法、主要结论和局限，并注明页码。" }
-            guard !question.isEmpty else { return }
+            guard !question.isEmpty else { return false }
             var related = chat.related ?? []
             if related.isEmpty { related = library.references(to: question, excluding: chat.id) }
             let item = Message(text: question, quotes: chat.quotes, papers: attachments.map(reference),
@@ -584,6 +630,7 @@ final class Workspace {
         let chats = library.chats
         let projects = memory || !selected.isEmpty ? Dictionary(uniqueKeysWithValues: library.papers.map { ($0.id, $0.title) }) : [:]
         let connection = self.connection
+        let contextWindow = connection.window ?? selectedModel?.window ?? (connection.provider == .custom ? 24_000 : 120_000)
         let fastest = connection.effort.map { effort in
             if let first = selectedModel?.efforts.first { return first == effort }
             return ["none", "minimal", "low"].contains(effort)
@@ -610,7 +657,8 @@ final class Workspace {
                     let history = Prompt.history(messages.dropLast(), query: query, attachments: papers.map(\.ref.id))
                     let tools = ResearchTools(papers: papers, records: records, history: history.originals, online: online, endpoint: endpoint,
                                               literatureProxyPort: proxyPort, required: policy == .required,
-                                              planning: !papers.isEmpty || !history.omitted.isEmpty || query.contains("任务清单"))
+                                              planning: !papers.isEmpty || !history.omitted.isEmpty || query.contains("任务清单"),
+                                              answerFormats: true)
                     var refs = records.enumerated().compactMap { i, item in
                         item.explicit ? "用户指定的会话 \(i + 1)《\(item.label)》，可用 read_chat 读取。" : nil
                     }
@@ -621,7 +669,7 @@ final class Workspace {
                     }
                     if !policy.guidance.isEmpty { refs.append(policy.guidance) }
                     var excerpts = [String]()
-                    let body = try Prompt.conversation(messages, papers: papers, previous: history) { excerpts.append($0) }
+                    let body = try Prompt.conversation(messages, papers: papers, previous: history, window: contextWindow) { excerpts.append($0) }
                     let prompt = (refs + [body]).joined(separator: "\n\n")
                     let images = try (messages.last?.quotes ?? []).filter { $0.imageBox != nil }
                         .map { try store.image(for: $0) }
@@ -656,6 +704,7 @@ final class Workspace {
                 if !Task.isCancelled { replyErrors[id] = error.localizedDescription }
             }
         }
+        return true
     }
 
     func openEdition(_ paper: Paper, style: ArticleStyle?) {

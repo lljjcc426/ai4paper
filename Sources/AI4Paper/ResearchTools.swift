@@ -8,7 +8,25 @@ struct PaperText: Codable {
     let pages: [String]
     var translations: [[String]] = []
     var headings: Set<String> = []
+    var bibliography: [Int: IndexSet] = [:]
     var preprint: String?
+
+    // A reading edition may hold only a crop named "表格". Recover the text
+    // within that crop, joining pieces of the same printed row from left to right.
+    static func printedLines(_ page: PDFPage, box: CGRect) -> [String] {
+        let transform = page.transform(for: .cropBox)
+        let pieces = (page.selection(for: box)?.selectionsByLine() ?? []).compactMap { part -> (CGRect, String)? in
+            guard let text = part.string?.oneLine, !text.isEmpty else { return nil }
+            return (part.bounds(for: page).applying(transform), text)
+        }
+        var rows = [[(CGRect, String)]]()
+        for part in pieces.sorted(by: { $0.0.midY > $1.0.midY }) {
+            if let first = rows.last?.first, first.0.midY - part.0.midY < part.0.height / 2 {
+                rows[rows.count - 1].append(part)
+            } else { rows.append([part]) }
+        }
+        return rows.map { $0.sorted { $0.0.minX < $1.0.minX }.map(\.1).joined(separator: " ") }
+    }
 
     static func load(_ references: [Reference], files: Papers, identify: Bool = false) throws -> [Self] {
         try references.map { ref in
@@ -18,7 +36,17 @@ struct PaperText: Codable {
                 : try files.read(ref.id)
             var translations = [[String]]()
             var headings = Set<String>()
-            let pages = layout.map { blocks in
+            var bibliography = [Int: IndexSet]()
+            lazy var pdf = PDFDocument(url: files.url(ref.id))
+            let pages = layout.enumerated().map { p, original in
+                // Keep captions immediately before the rows for search_paper,
+                // including publications that print the caption under the grid.
+                var blocks = original
+                for i in blocks.indices.dropLast() where blocks[i].role == .table && blocks[i+1].role == .caption
+                    && blocks[i+1].original.contains(#/(?i)^\s*(?:table\b|表\s*\d)/#)
+                    && (i == 0 || blocks[i-1].role != .caption) {
+                    blocks.swapAt(i, i+1)
+                }
                 var lines = [String]()
                 var keys = [String]()
                 for block in blocks {
@@ -26,7 +54,16 @@ struct PaperText: Codable {
                     var translated = block.translation ?? ""
                     if let formula = block.visual?.latex ?? block.formulaText {
                         source = (block.equationNumber.map { "(\($0)) " } ?? "") + formula
-                    } else if let rows = block.visual?.rows, let header = rows.first {
+                    } else if block.role == .table || block.visual?.rows != nil {
+                        var rows = block.visual?.rows ?? []
+                        if rows.isEmpty, let box = block.box, let page = pdf?.page(at: p) {
+                            rows = printedLines(page, box: box).map { [$0] }
+                        }
+                        guard let header = rows.first else {
+                            lines.append("[表格] " + source.oneLine)
+                            keys.append("")
+                            continue
+                        }
                         // Keep column meanings when a hit is in the middle of a large table.
                         let columns = header.joined(separator: " | ")
                         lines.append("[表头] " + columns)
@@ -39,9 +76,13 @@ struct PaperText: Codable {
                     } else if let labels = block.visual?.labels, !labels.isEmpty {
                         source = labels.map(\.original).joined(separator: " · ")
                         translated = labels.map(\.translation).joined(separator: " · ")
+                    } else if block.role == .figure, let box = block.box, let page = pdf?.page(at: p) {
+                        let labels = printedLines(page, box: box)
+                        if !labels.isEmpty { source = "[图中文字，位置关系需核实] " + labels.joined(separator: " · ") }
                     }
                     if source.isEmpty { continue }
                     source = source.replacingOccurrences(of: "\n", with: " ")
+                    if block.role == .reference { bibliography[p, default: []].insert(lines.count) }
                     if block.role == .heading || block.role == .subheading { headings.insert(source) }
                     lines.append(source)
                     keys.append(translated)
@@ -49,8 +90,8 @@ struct PaperText: Codable {
                 translations.append(keys)
                 return lines.joined(separator: "\n")
             }
-            var paper = PaperText(ref: ref, pages: pages, translations: translations, headings: headings)
-            if identify, let cover = PDFDocument(url: files.url(ref.id))?.page(at: 0)?.string,
+            var paper = PaperText(ref: ref, pages: pages, translations: translations, headings: headings, bibliography: bibliography)
+            if identify, let cover = pdf?.page(at: 0)?.string,
                let stamp = cover.firstMatch(of: #/(?im)^\s*arXiv:\s*(\d{4}\.\d{4,5})(?:v\d+)?\s*\[/#) {
                 paper.preprint = String(stamp.1)
             }
@@ -229,7 +270,25 @@ struct ResearchTools: Codable {
     var required = false
     var searchOnly = false
     var planning = false
+    var answerFormats = false
     static let external: Set<String> = ["web_search", "web_read", "search_literature", "read_arxiv"]
+
+    // Keep renderer syntax out of the conversation. A model can look up just
+    // the block(s) it chose, without using the paper retrieval budget.
+    private static let formats = [
+        "flow": #"{"type":"flow","rows":["输入",["并行甲","并行乙"],"输出"]}。同一行的数组表示并行，可插入 {"phase":"阶段名"}。"#,
+        "steps": #"{"type":"steps","items":[{"title":"阶段","detail":"说明","next":"条件"},{"title":"下一阶段"}]}"#,
+        "compare": #"{"type":"compare","items":[{"title":"甲","detail":"特点","lines":["要点"]},{"title":"乙"}]}"#,
+        "bars": #"{"type":"bars","unit":"%","items":[["甲",65],["乙",42]]}。有真实基线时可加数字 baseline。"#,
+        "curve": #"{"type":"curve","xLabel":"轮数","yLabel":"得分","x":[1,2,3],"series":{"方案甲":[3,4,6],"方案乙":[2,3,5]}}。横坐标递增，各组等长。"#,
+        "distribution": #"{"type":"distribution","unit":"个","items":[["甲",12],["乙",8]]}。同一总体、互斥类别的原始数量。"#,
+        "paired": #"{"type":"paired","labels":["甲","乙"],"unit":"%","groups":[{"label":"条件一","items":[["项目",40,58]],"note":"说明"},{"label":"条件二","items":[["项目",70,66]]}]}。自动计算乙减甲的差值。"#,
+        "scenarios": #"{"type":"scenarios","views":[{"label":"原序","items":["A","B"],"results":[["规则","选 A"]]},{"label":"交换","items":["B","A"],"results":[["规则","选 B"]]}]}"#,
+        "sampling": #"{"type":"sampling"}。独立采样 k 次，同时出现成功和失败的理论概率 1−pᵏ−(1−p)ᵏ。"#,
+        "atLeastOne": #"{"type":"atLeastOne","p":20,"n":10}。独立采样 n 次至少一次成功的理论概率，p 为百分数。"#,
+        "quiz": #"{"type":"quiz","items":[["问题","可展开的参考答案"]]}"#,
+        "note": "可编辑笔记使用独立的 Markdown 围栏，首行 ~~~note，正文为 Markdown，末行 ~~~。"
+    ]
 
     var definitions: [ResearchTool] {
         if searchOnly { return [] }
@@ -244,6 +303,11 @@ struct ResearchTools: Codable {
         let number = ["type": "integer", "minimum": 1] as JSONObject
         let query = ["type": "string"]
         let strings: JSONObject = ["type": "array", "items": query]
+        if answerFormats {
+            let kinds: JSONObject = ["type": "array", "items": ["type": "string", "enum": Self.formats.keys.sorted()], "minItems": 1]
+            result.append(ResearchTool("answer_format", "Optional syntax lookup for an interactive figure, quiz or editable note. Plain text and Markdown need no lookup.",
+                                       ["types": kinds], required: ["types"]))
+        }
         if !papers.isEmpty {
             result.append(ResearchTool("search_paper", "Search attached PDFs by keyword, equation (e.g. Eq. 3), table number or section heading. Set paper to its 1-based number to restrict results.",
                                        ["query": query, "paper": number], required: ["query"]))
@@ -298,6 +362,7 @@ struct ResearchTools: Codable {
     func action(_ name: String, _ args: JSONObject) -> String {
         let query = args["query"] as? String ?? (args["queries"] as? [String])?.joined(separator: "、") ?? ""
         switch name {
+        case "answer_format": return "查看可选排版格式"
         case "search_history": return "回查当前对话 · " + ((args["turn"] as? Int).map { "第 \($0) 轮" } ?? query)
         case "search_chats": return "查找会话 · " + query
         case "read_chat":
@@ -320,6 +385,16 @@ struct ResearchTools: Codable {
     func call(_ name: String, arguments args: JSONObject) async throws -> String {
         guard definitions.contains(where: { $0.name == name }) else { throw ReadingError("本次对话未启用此工具。") }
         switch name {
+        case "answer_format":
+            let types = args["types"] as? [String] ?? []
+            var guide = types.compactMap { Self.formats[$0] }
+            if types.contains(where: { $0 != "note" }) {
+                guide.insert("图解用独立 Markdown 围栏，首行 ~~~visual，内部为单个 JSON，末行 ~~~。可选 title、subtitle、note。示例仅说明语法，数据和结论以实际依据为准。百分数用 0 到 100。", at: 0)
+            }
+            if !Set(types).isDisjoint(with: ["flow", "steps", "compare", "scenarios"]) {
+                guide.append(#"节点可用 {"title":"名称","detail":"说明","value":"数值","tone":"good","trace":[1,0],"lines":["要点",{"text":"内容","tone":"bad"}]}，除 title 外均可省略。tone 可为 good、bad、muted，trace 表示成功或失败序列。"#)
+            }
+            return guide.joined(separator: "\n")
         case "update_plan": return "已同步到用户的进度面板。下一阶段开始或工作结束时同步实际状态。"
         case "search_history":
             let query = args["query"] as? String ?? ""
@@ -481,7 +556,7 @@ struct ToolRun {
 
     mutating func call(_ name: String, arguments: JSONObject) async throws -> String {
         try Task.checkCancellation()
-        if name == "update_plan" { return try await tools.call(name, arguments: arguments) }
+        if name == "update_plan" || name == "answer_format" { return try await tools.call(name, arguments: arguments) }
         let key = try JSONSerialization.data(withJSONObject: [name, arguments], options: .sortedKeys)
         if let index = delivered[key] {
             return "与本轮工具结果 #\(index) 相同，沿用已有证据。"

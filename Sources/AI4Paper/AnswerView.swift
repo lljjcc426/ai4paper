@@ -4,6 +4,7 @@ import WebKit
 @MainActor enum Typesetting {
     static let math = script("katex.min.js")
     static let markdown = script("markdown-it.min.js")
+    static let visuals = script("AnswerVisuals.js")
     static let template = Result { try String(contentsOf: Assets.url("Answer.html"), encoding: .utf8) }
 
     private static func script(_ file: String) -> Result<WKUserScript, Error> {
@@ -17,17 +18,28 @@ import WebKit
 struct AnswerBody: View {
     let text: String
     var deferOffscreen = false
+    var streaming = false
+    var checkedTasks: [Int]?
+    var note: String?
+    var pages: [Int] = []
+    var onNote: ((String) -> Void)?
+    var onPage: ((Int, Int) -> Void)?
+    var onCheck: (([Int]) -> Void)?
     @LocalState private var nearby = false
     @LocalState private var height: CGFloat = 24
     @LocalState private var failed = false
 
     var body: some View {
-        if !failed && (text.contains(#"\("#) || text.contains(#"\["#) || text.contains("$") || text.contains("```") || text.contains(#/(?m)^\s*\|?\s*:?-{2,}:?\s*\|\s*:?-{2,}/#)) {
+        let rich = text.contains("\n") || text.contains(#"\("#) || text.contains(#"\["#) || (!pages.isEmpty && text.contains("页]"))
+            || text.contains("$") || text.contains("→") || text.contains("**") || text.contains("~~") || text.contains("`")
+            || text.contains(#/^\s*(?:#{1,6}\s|>|[-+*]\s|\d+[.)]\s|---)/#)
+        if !failed && rich {
             // Retain measured heights in long transcripts, but only keep WebKit
             // documents for the visible answers and one screen on either side.
             VStack(spacing: 0) {
                 if !deferOffscreen || nearby {
-                    AnswerView(text: text, height: $height, failed: $failed)
+                    AnswerView(text: text, height: $height, failed: $failed, streaming: streaming, checkedTasks: checkedTasks,
+                               note: note, pages: pages, onNote: onNote, onPage: onPage, onCheck: onCheck)
                         .frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
                 } else {
                     Color.clear.frame(height: height)
@@ -38,10 +50,9 @@ struct AnswerBody: View {
                 return viewport.maxY >= -viewport.height && viewport.minY <= proxy.size.height + viewport.height
             } action: { nearby = $0 }
         } else {
-            let formatted = text.replacingOccurrences(of: #"(?m)^#{1,5} (.+)$"#, with: "**$1**", options: .regularExpression)
-            let markdown = try? AttributedString(markdown: formatted, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+            let markdown = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
             Text(failed ? AttributedString(text) : markdown ?? AttributedString(text))
-                .font(.system(size: 15)).lineSpacing(5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 16)).lineSpacing(6).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -52,6 +63,13 @@ struct AnswerView: NSViewRepresentable {
     let text: String
     @Binding var height: CGFloat
     @Binding var failed: Bool
+    var streaming = false
+    var checkedTasks: [Int]?
+    var note: String?
+    var pages: [Int] = []
+    var onNote: ((String) -> Void)?
+    var onPage: ((Int, Int) -> Void)?
+    var onCheck: (([Int]) -> Void)?
 
     final class Document: WKWebView {
         // WKContentView captures wheel events before WKWebView.scrollWheel.
@@ -78,6 +96,7 @@ struct AnswerView: NSViewRepresentable {
         do {
             scripts.addUserScript(try Typesetting.math.get())
             scripts.addUserScript(try Typesetting.markdown.get())
+            scripts.addUserScript(try Typesetting.visuals.get())
             web.loadHTMLString(try Typesetting.template.get(), baseURL: nil)
         } catch { DispatchQueue.main.async { failed = true } }
         return web
@@ -85,7 +104,8 @@ struct AnswerView: NSViewRepresentable {
 
     func updateNSView(_ web: WKWebView, context: Context) {
         let coordinator = context.coordinator
-        let changed = text != coordinator.owner.text
+        let changed = text != coordinator.owner.text || streaming != coordinator.owner.streaming || checkedTasks != coordinator.owner.checkedTasks
+            || note != coordinator.owner.note || pages != coordinator.owner.pages
         coordinator.owner = self
         if changed {
             coordinator.sizes.removeAll()
@@ -118,18 +138,61 @@ struct AnswerView: NSViewRepresentable {
         }
 
         func render(in web: WKWebView) {
-            web.callAsyncJavaScript("render(source)", arguments: ["source": owner.text], in: nil, in: .page) { result in
+            let args: [String: Any] = ["source": owner.text, "checked": owner.checkedTasks as Any? ?? NSNull(),
+                                       "interactive": owner.onCheck != nil, "streaming": owner.streaming,
+                                       "note": owner.note as Any? ?? NSNull(), "pages": owner.pages, "canEdit": owner.onNote != nil]
+            web.callAsyncJavaScript("render(source, checked, interactive, streaming, note, pages, canEdit)", arguments: args, in: nil, in: .page) { result in
                 if case .failure = result { self.owner.failed = true }
             }
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let code = (message.body as? [String: String])?["copy"] {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(code, forType: .string)
+                return
+            }
+            if let checked = (message.body as? [String: [Int]])?["checked"] {
+                owner.checkedTasks = checked
+                owner.onCheck?(checked)
+                return
+            }
+            if let note = (message.body as? [String: String])?["note"] {
+                owner.onNote?(note)
+                return
+            }
+            if let link = message.body as? [String: Int], let index = link["index"], let page = link["page"] {
+                owner.onPage?(index, page)
+                return
+            }
+            if let box = (message.body as? [String: [CGFloat]])?["image"], box.count == 4, let web = message.webView {
+                let rect = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+                Task { await exportFigure(in: web, rect: rect) }
+                return
+            }
             guard let size = message.body as? [String: CGFloat], let width = size["width"],
                   let h = size["height"], width > 0, h > 2 else { return }
             sizes.removeAll { $0.width == width }
             if sizes.count == 2 { sizes.removeFirst() }
             sizes.append(CGSize(width: width, height: h))
             if h != owner.height { owner.height = h }
+        }
+
+        private func exportFigure(in web: WKWebView, rect: CGRect) async {
+            let config = WKSnapshotConfiguration()
+            config.rect = rect.integral
+            var saved = false
+            defer { web.evaluateJavaScript("AnswerVisuals.finishExport(\(saved))", completionHandler: nil) }
+            do {
+                let image = try await web.takeSnapshot(configuration: config)
+                guard let pixels = image.tiffRepresentation,
+                      let png = NSBitmapImageRep(data: pixels)?.representation(using: .png, properties: [:]) else {
+                    throw ReadingError("未能生成图表图片。")
+                }
+                let name = "AI4Paper-图解-\(Int(Date().timeIntervalSince1970 * 1000)).png"
+                try png.write(to: URL.downloadsDirectory.appending(path: name), options: .withoutOverwriting)
+                saved = true
+            } catch { NSApp.presentError(error) }
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {

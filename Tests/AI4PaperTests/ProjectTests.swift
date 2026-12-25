@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import PDFKit
 @testable import AI4Paper
 
 @MainActor @Test func projectSurvivesRemovingAttachmentsArchivingAndBranchingInAnotherWindow() throws {
@@ -98,6 +99,50 @@ import Foundation
     let read = try await tools.call("read_paper_page", arguments: ["paper": 1, "page": 9])
     #expect(read.contains(#"(3) x_i+\alpha"#))
     await #expect(throws: ReadingError.self) { try await tools.call("web_search", arguments: ["queries": ["private"]]) }
+}
+
+@Test func wholePaperStudyReadsImagePlaceholdersWithoutSendingPrivateNotesOrReferences() throws {
+    let files = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: files.root) }
+    let sample = try Assets.url("Example.pdf")
+    let paper = try files.ingest(sample, folder: nil)
+    let ref = Reference(id: paper.id, title: "样例", page: 1, excerpt: true)
+    let first = try #require(PDFDocument(url: sample)?.page(at: 0))
+    try files.saveReflow([
+        [Paragraph(original: "表格", role: .table, box: first.bounds(for: .cropBox)),
+         Paragraph(original: "Table 4. Results", role: .caption)],
+        [Paragraph(original: "Example bibliography entry", role: .reference)],
+        [Paragraph(original: "Appendix A", role: .heading), Paragraph(original: String(repeating: "Details ", count: 900)),
+         Paragraph(original: "Table 5. Results", role: .caption),
+         Paragraph(original: "表格", role: .table, visual: VisualContent(rows: [["Method","Score"], ["Eval", "91.7"]]))]
+    ], for: paper.id)
+    let source = try #require(PaperText.load([ref], files: files).first)
+    #expect(source.pages[0].hasPrefix("Table 4. Results\n[表头] ") && source.pages[0].contains("[表格转写]"))
+    #expect(source.pages[1].contains("Example bibliography entry"))
+    let answer = Message(text: "原回答", model: "Test", readingNote: "私有批注")
+    let stored = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(answer))
+    #expect(stored.readingNote == "私有批注")
+    var request = Message(text: "请精读这篇论文", papers: [ref])
+    let result = try Prompt.conversation([Message(text: "之前的问题"), stored, request], papers: [source], window: 9600)
+    #expect(result.contains("原回答") && !result.contains("私有批注") && !result.contains("Example bibliography entry"))
+    #expect(result.contains("Appendix A") && result.contains("Eval | 91.7") && result.contains("[本页节选"))
+    #expect(!result.contains("图解") && !result.contains("自测") && !result.contains("笔记"))
+    request.quotes = [Quote(paperID: ref.id, title: ref.title, page: 1, endPage: 1, text: "原文")]
+    let focused = try Prompt.conversation([request], papers: [source])
+    #expect(focused.count < result.count && focused.contains("用户选中"))
+}
+
+@Test func answerFormatsAreOptionalAndRetrievedByType() async throws {
+    let question = "用一句话回答，只要纯文字。"
+    let prompt = try Prompt.conversation([Message(text: question)], papers: [])
+    #expect(prompt == "本轮用户问题\n" + question)
+    #expect(!Prompt.chat.contains("~~~visual") && !Prompt.chat.contains("~~~note"))
+    var run = ToolRun(ResearchTools(answerFormats: true))
+    let note = try await run.call("answer_format", arguments: ["types": ["note"]])
+    #expect(note.contains("~~~note") && !note.contains("~~~visual"))
+    let charts = try await run.call("answer_format", arguments: ["types": ["paired", "curve"]])
+    #expect(charts.contains("~~~visual") && charts.contains("paired") && charts.contains("curve"))
+    #expect(!charts.contains("quiz") && !charts.contains("~~~note") && !run.retrievedExternal)
 }
 
 @Test func toolArgumentsAreReassembledByCallAndPublicSummariesStaySeparate() throws {
@@ -223,4 +268,70 @@ import Foundation
     restored.show(second, attach: true, startNew: true)
     #expect(restored.chat.draft == "要保留的草稿")
     #expect(restored.library.chats.count == 1)
+}
+
+@MainActor @Test func organizePapersAndRestoreWithoutLosingTheConversation() throws {
+    let files = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: files.root) }
+    let topic = Folder(name: "主题"), review = Folder(name: "综述", parent: topic.id)
+    let paper = try files.ingest(Assets.url("Example.pdf"), folder: topic.id)
+    let other = try files.ingest(Assets.url("Example.pdf"), folder: nil)
+    let original = Conversation(messages: [Message(text: "阅读问题\n### 第二节"),
+                                            Message(text: "- [ ] 步骤", model: "Test", checkedTasks: [0])],
+                                attachments: [paper.id, other.id], reader: paper.id, draft: "保留", projectID: paper.id)
+    let old = Library(papers: [paper, other], folders: [topic, review], chats: [original])
+    try JSONEncoder().encode(old).write(to: files.indexURL)
+    let w = Workspace(files: files)
+    #expect(w.chat.title == "阅读问题")
+    #expect(w.library.folderRows().map(\.path) == ["主题", "主题 / 综述"])
+    #expect(w.library.folderRows(collapsed: [topic.id]).count == 1)
+    #expect(w.library.papers.filter(Shelf.unfiled.contains).map(\.id) == [other.id])
+    w.file([paper.id, other.id], in: review.id)
+    w.file([paper.id], in: review.id)
+    #expect(w.library.paper(paper.id)?.folderIDs == [topic.id, review.id])
+    #expect(w.library.papers.filter(Shelf.folder(review.id).contains).count == 2)
+    w.remove(.folder(topic))
+    #expect(w.library.folderRows().map(\.path) == ["综述"])
+    #expect(w.library.paper(paper.id)?.folder == review.id)
+    w.reader.page = 2
+    w.remove(.trash([paper.id]))
+    #expect(w.opened == nil && w.attachments.map(\.id) == [other.id])
+    #expect(w.library.projects.map(\.id) == [other.id])
+    #expect(w.library.papers.filter(Shelf.trash.contains).map(\.id) == [paper.id])
+    #expect(FileManager.default.fileExists(atPath: files.url(paper.id).path))
+    let restored = Workspace(files: files)
+    #expect(restored.library.paper(paper.id) == nil)
+    #expect(restored.chat.draft == "保留" && restored.chat.messages.last?.checkedTasks == [0])
+    restored.editPapers([paper.id]) { $0.trashedAt = nil }
+    #expect(restored.project?.id == paper.id && restored.project?.page == 2)
+    #expect(restored.project?.folderIDs == [review.id])
+    restored.remove(.folder(review))
+    #expect(restored.library.papers.allSatisfy(Shelf.unfiled.contains))
+}
+
+@Test func editingReplacesTheQuestionAndKeepsOtherVersionsOutOfThePrompt() throws {
+    let paper = UUID(), related = UUID()
+    let quote = Quote(paperID: paper, title: "样例", page: 3, endPage: 3, text: "原文")
+    let question = Message(text: "原始问题", quotes: [quote],
+                           papers: [Reference(id: paper, title: "样例", page: 3, excerpt: true)], related: [related])
+    var chat = Conversation(messages: [Message(text: "背景"), Message(text: "条件", model: "A"),
+        question, Message(text: "旧答案", model: "A"), Message(text: "旧追问"), Message(text: "旧结论", model: "A")],
+        attachments: [UUID()], draft: "还没发送", quotes: [quote])
+    let draftPapers = chat.attachments
+    chat.replaceQuestion(at: 2, with: "改后的问题")
+    #expect(chat.messages.map(\.text) == ["背景", "条件", "改后的问题"])
+    let edited = try #require(chat.messages.last)
+    #expect(edited.id == question.id && edited.papers.first?.id == paper && edited.quotes == [quote])
+    #expect(edited.related == [related] && chat.draft == "还没发送" && chat.attachments == draftPapers && chat.quotes == [quote])
+    let prompt = try Prompt.conversation(chat.messages, papers: [])
+    #expect(prompt.contains("改后的问题") && !prompt.contains("旧答案") && !prompt.contains("原始问题"))
+    chat.messages.append(Message(text: "新答案", model: "B"))
+    chat = try JSONDecoder().decode(Conversation.self, from: JSONEncoder().encode(chat))
+    chat.selectVersion(0, of: question.id)
+    #expect(chat.messages.last?.text == "旧结论")
+    chat.replaceQuestion(at: 2, with: "再改一次")
+    chat.selectVersion(1, of: question.id)
+    #expect(chat.messages.last?.text == "新答案" && chat.versions?[question.id]?.active == 1)
+    chat.selectVersion(2, of: question.id)
+    #expect(chat.messages.count == 3 && chat.messages.last?.text == "再改一次")
 }

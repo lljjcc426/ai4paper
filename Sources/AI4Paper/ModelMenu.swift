@@ -66,7 +66,7 @@ struct ModelMenu: View {
                     Text(model?.name ?? connection.label).lineLimit(1).truncationMode(.middle)
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: model != nil, vertical: true)
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(maxWidth: 125).fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel("选择模型 " + (model?.name ?? connection.label))
                 .help("选择模型 · " + connection.provider.rawValue)
             if !efforts.isEmpty {

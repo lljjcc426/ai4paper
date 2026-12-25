@@ -29,7 +29,7 @@ struct ChatView: View {
     let area: CGSize
     let dockWidth: CGFloat
     @LocalState private var dropping = false
-    @LocalState private var composerHeight: CGFloat = 175
+    @LocalState private var composerHeight: CGFloat = 66
     @LocalState private var position = FloatingChatPosition()
 
     var body: some View {
@@ -55,7 +55,7 @@ struct ChatView: View {
                     } else { Transcript().id(w.chat.id) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Composer().id(w.chat.id).frame(maxWidth: 760)
+                Composer().id(w.chat.id).frame(maxWidth: 768)
                     .padding(.horizontal, floating ? 10 : 15).padding(.bottom, floating ? 10 : 16)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
@@ -69,7 +69,7 @@ struct ChatView: View {
                 shape.fill(Color.sheet)
                     .overlay { shape.strokeBorder(Color.hairline) }
                     .shadow(color: .black.opacity(0.16), radius: 16, y: 6)
-            }
+            } else { Color.sheet }
         }
         .contentShape(shape)
         .onDrop(of: [.paperQuote, .fileURL, .plainText], isTargeted: $dropping) { providers in
@@ -196,6 +196,7 @@ struct Transcript: View {
     @Environment(Workspace.self) private var w
     @LocalState private var position = ScrollPosition()
     @LocalState private var follow = true
+    @LocalState private var editing: UUID?
 
     var body: some View {
         ScrollView {
@@ -203,7 +204,7 @@ struct Transcript: View {
             // view while WebKit is measuring earlier answers and the scroll is pinned.
             VStack(alignment: .leading, spacing: 22) {
                 ForEach(w.chat.messages) { message in
-                    messageView(message)
+                    messageView(message).id(message.id)
                 }
                 if let pending = w.reply {
                     LiveResponse(pending: pending)
@@ -219,12 +220,18 @@ struct Transcript: View {
                     Button { w.send(retry: true) } label: { ActionLabel(text: "重新发送", icon: "arrow.clockwise") }
                         .buttonStyle(.plain).disabled(w.attaching)
                 }
-            }.frame(maxWidth: 746, alignment: .leading).padding(.horizontal, 21).padding(.top, 10)
-                .padding(.bottom, 23).frame(maxWidth: .infinity)
+            }.scrollTargetLayout().frame(maxWidth: 768, alignment: .leading).padding(.horizontal, 20).padding(.top, 16)
+                .padding(.bottom, 7).frame(maxWidth: .infinity)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(follow ? .bottom : nil, for: .sizeChanges)
+        .onChange(of: editing) {
+            if let editing {
+                follow = false
+                position.scrollTo(id: editing, anchor: .center)
+            }
+        }
         .onChange(of: w.chat.messages.last?.id) {
             if w.chat.messages.last?.isAnswer == false {
                 follow = true
@@ -250,7 +257,7 @@ struct Transcript: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if !follow {
+            if !follow && editing == nil {
                 Button {
                     follow = true
                     position.scrollTo(edge: .bottom)
@@ -263,20 +270,26 @@ struct Transcript: View {
 
     @ViewBuilder private func messageView(_ message: Message) -> some View {
         if message.isAnswer {
-            AssistantMessage(text: message.text, model: message.model ?? "", sources: message.papers,
-                             activity: message.activity, branch: { w.branch(w.chat, through: message.id) })
+            AssistantMessage(message: message, chatID: w.chat.id)
         } else {
-            VStack(alignment: .trailing, spacing: 7) {
+            VStack(alignment: .trailing, spacing: 8) {
                 ForEach(message.papers) { ref in
+                    let paper = w.library.paper(ref.id)
                     Button {
-                        if let paper = w.library.paper(ref.id) { w.show(paper, at: ref.page) }
+                        if let paper { w.show(paper, at: ref.page) }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.richtext").foregroundStyle(.red)
-                            Text(ref.title).lineLimit(1).truncationMode(.middle)
-                            if ref.excerpt { Text("节选").foregroundStyle(.secondary) }
-                        }.font(.system(size: 12)).padding(6)
-                    }.buttonStyle(HoverButton())
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.richtext").font(.system(size: 22)).foregroundStyle(.red)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(paper?.filename ?? ref.title).lineLimit(1).truncationMode(.middle)
+                                    .font(.system(size: 15, weight: .medium))
+                                Text(paper.map { "PDF · \($0.pageCount) 页" + (ref.excerpt ? " · 节选" : "") } ?? "PDF · 已移出书库")
+                                    .foregroundStyle(.secondary).font(.system(size: 13))
+                            }
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: 320)
+                            .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(Color.hairline) }
+                    }.buttonStyle(HoverButton(radius: 15)).help(ref.title).disabled(paper == nil)
                 }
                 ForEach(message.related ?? [], id: \.self) { id in
                     if let chat = w.library.chats.first(where: { $0.id == id }) {
@@ -286,78 +299,192 @@ struct Transcript: View {
                     }
                 }
                 ForEach(message.quotes) { quote in QuoteRow(quote: quote) }
-                Text(message.text).font(.system(size: 15)).lineSpacing(4).textSelection(.enabled)
-                    .padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(Color.inkBlue.opacity(0.092), in: RoundedRectangle(cornerRadius: 15))
-            }.padding(.leading, 13).frame(maxWidth: .infinity, alignment: .trailing)
+                if editing == message.id {
+                    PromptEditor(text: message.text, cancel: { editing = nil }) { revised in
+                        if w.send(edit: (message.id, revised)) {
+                            editing = nil
+                            follow = true
+                            position.scrollTo(edge: .bottom)
+                        }
+                    }
+                } else {
+                    QuestionBubble(message: message, editingAnother: editing != nil) { editing = message.id }
+                }
+            }
+            .frame(maxWidth: editing == message.id ? .infinity : 540, alignment: .trailing)
+            .padding(.leading, editing == message.id ? 0 : 22).frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+}
+
+private struct QuestionBubble: View {
+    @Environment(Workspace.self) private var w
+    let message: Message
+    let editingAnother: Bool
+    let edit: () -> Void
+    @LocalState private var expanded = false
+    @LocalState private var visibleHeight: CGFloat = 0
+    @LocalState private var fullHeight: CGFloat = 0
+
+    var body: some View {
+        let question = Text(verbatim: message.text).font(.system(size: 16)).lineSpacing(6)
+        let busy = w.reply != nil || w.attaching || editingAnother
+        VStack(alignment: .trailing, spacing: 3) {
+            VStack(alignment: .leading, spacing: 8) {
+                question.lineLimit(expanded ? nil : 12).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { visibleHeight = $0 }
+                    .background {
+                        question.fixedSize(horizontal: false, vertical: true).hidden()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                    }
+                if expanded || fullHeight > visibleHeight + 1 {
+                    Button { expanded.toggle() } label: {
+                        HStack(spacing: 5) {
+                            Text(expanded ? "收起" : "显示更多")
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
+                        }.font(.system(size: 13, weight: .medium)).padding(.vertical, 2)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(Color.inkBlue.opacity(0.105), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            HStack(spacing: 3) {
+                CopyMessageButton(text: message.text, title: "复制提示词")
+                IconButton("pencil", "编辑消息", size: 15, action: edit).disabled(busy)
+                if let versions = w.chat.versions?[message.id] {
+                    HStack(spacing: 0) {
+                        IconButton("chevron.left", "上一个版本", size: 11) {
+                            w.selectVersion(versions.active - 1, of: message.id)
+                        }.disabled(versions.active == 0)
+                        Text("\(versions.active + 1)/\(versions.others.count + 1)").font(.system(size: 12)).monospacedDigit()
+                        IconButton("chevron.right", "下一个版本", size: 11) {
+                            w.selectVersion(versions.active + 1, of: message.id)
+                        }.disabled(versions.active == versions.others.count)
+                    }.disabled(busy)
+                }
+            }.foregroundStyle(.secondary)
+        }
+        .onChange(of: message.text) { expanded = false }
+    }
+}
+
+private struct PromptEditor: View {
+    @Environment(Workspace.self) private var w
+    @LocalState var text: String
+    let cancel: () -> Void
+    let send: (String) -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let floating = w.reader.presentation != .split && w.opened != nil
+        VStack(alignment: .trailing, spacing: 8) {
+            // Measure wrapped lines at the actual pane width, then scroll inside long edits.
+            Text(verbatim: text + "\u{200B}").font(.system(size: 16)).lineSpacing(6)
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 5)
+                .frame(maxWidth: .infinity, minHeight: 54, maxHeight: floating ? 96 : 240).hidden()
+                .overlay {
+                    TextEditor(text: $text).font(.system(size: 16)).lineSpacing(6)
+                        .scrollContentBackground(.hidden).focused($focused)
+                        .accessibilityLabel("编辑提示词")
+                }
+            HStack(spacing: 7) {
+                Button(action: cancel) {
+                    Text("取消").padding(.horizontal, 14).frame(height: 36)
+                        .overlay { Capsule().strokeBorder(Color.hairline) }.contentShape(Capsule())
+                }.keyboardShortcut(.cancelAction)
+                Button { send(text) } label: {
+                    Text("发送").foregroundStyle(Color.sheet).padding(.horizontal, 14).frame(height: 36)
+                        .background(Color.primary, in: Capsule())
+                }.keyboardShortcut(.return, modifiers: .command)
+                    .disabled(text.trimmed.isEmpty || w.reply != nil || w.attaching)
+                    .help("替换这条问题并重新回答，原对话可在版本中找回（⌘↩）")
+            }.buttonStyle(.plain).font(.system(size: 14))
+        }
+        .padding(12).background(Color.primary.opacity(0.052), in: RoundedRectangle(cornerRadius: 23))
+        .task {
+            await Task.yield()
+            focused = true
+        }
+    }
+}
+
+private struct CopyMessageButton: View {
+    let text: String
+    let title: String
+    @LocalState private var copied = false
+
+    var body: some View {
+        IconButton(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : title, size: 14) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
         }
     }
 }
 
 struct LiveResponse: View {
     let pending: PendingReply
-    @LocalState private var expanded = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                Mark(size: 21)
-                Text(pending.model).font(.system(size: 13, weight: .semibold))
-                Spacer()
-                TimelineView(.periodic(from: pending.started, by: 1)) { timeline in
-                    Text("\(Int(timeline.date.timeIntervalSince(pending.started))) 秒")
-                        .monospacedDigit().font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            DisclosureGroup(isExpanded: $expanded) {
+        VStack(alignment: .leading, spacing: 10) {
+            DisclosureGroup {
                 TaskProgress(activity: pending.activity, current: pending.status)
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(pending.status).lineLimit(2)
+                    Spacer(minLength: 0)
+                    TimelineView(.periodic(from: pending.started, by: 1)) { timeline in
+                        Text("\(Int(timeline.date.timeIntervalSince(pending.started))) 秒").monospacedDigit()
+                    }
                 }
-            }.font(.system(size: 12)).foregroundStyle(.secondary)
-            if !pending.partial.isEmpty { AnswerBody(text: pending.partial) }
+            }.font(.system(size: 13)).foregroundStyle(.secondary).help(pending.model)
+            if !pending.partial.isEmpty { AnswerBody(text: pending.partial, streaming: true) }
         }
     }
 }
 
 struct AssistantMessage: View {
-    let text: String
-    let model: String
-    var sources: [Reference] = []
-    var activity: AnswerActivity?
-    var branch: (() -> Void)?
-    @LocalState private var copied = false
+    let message: Message
+    let chatID: UUID
     @Environment(Workspace.self) private var w
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Mark(size: 21)
-                Text(model).font(.system(size: 13, weight: .semibold))
-                Spacer()
-                if let branch {
-                    IconButton("arrow.triangle.branch", "从这条回答分叉", size: 13, action: branch).foregroundStyle(.secondary)
-                    IconButton(copied ? "checkmark" : "doc.on.doc", "复制回答", size: 12) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                        copied = true
-                        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-                    }.foregroundStyle(.secondary)
-                }
+    @LocalState private var editingNote = false
+    @LocalState private var draftNote = ""
+
+    private func update(_ edit: (inout Message) -> Void) {
+        w.editChat(chatID) { chat in
+            if let i = chat.messages.firstIndex(where: { $0.id == message.id }) {
+                edit(&chat.messages[i])
             }
-            if let activity {
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let activity = message.activity {
                 DisclosureGroup {
                     TaskProgress(activity: activity)
                 } label: {
                     Text("处理过程 · \(activity.seconds) 秒")
-                }.font(.system(size: 12)).foregroundStyle(.secondary)
+                }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.bottom, 4)
             }
-            AnswerBody(text: text, deferOffscreen: true)
-            let links = PageCitation.parse(text)
+            let sources = message.papers
+            AnswerBody(text: message.text, deferOffscreen: true, checkedTasks: message.checkedTasks,
+                       note: message.readingNote, pages: sources.map { w.library.paper($0.id)?.pageCount ?? 0 },
+                       onNote: { text in
+                           draftNote = text
+                           editingNote = true
+                       }, onPage: { index, page in
+                           if sources.indices.contains(index), let paper = w.library.paper(sources[index].id) {
+                               w.show(paper, at: page)
+                           }
+                       }, onCheck: { indices in update { $0.checkedTasks = indices } })
+            let links = PageCitation.parse(message.text)
             if !sources.isEmpty && !links.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
+                    HStack(spacing: 6) {
                         ForEach(links, id: \.self) { link in
                             let page = link.page
                             let choices = sources.enumerated().compactMap { index, ref -> Paper? in
@@ -366,8 +493,11 @@ struct AssistantMessage: View {
                                 return paper
                             }
                             if choices.count == 1, let paper = choices.first {
-                                Button(link.label) { w.show(paper, at: page) }
-                                    .buttonStyle(.link).help(paper.title)
+                                Button { w.show(paper, at: page) } label: {
+                                    Text(link.label).font(.system(size: 12, weight: .medium))
+                                        .padding(.horizontal, 9).frame(height: 23)
+                                        .background(Color.primary.opacity(0.055), in: Capsule())
+                                }.buttonStyle(HoverButton(radius: 12)).help(paper.title)
                             } else if !choices.isEmpty {
                                 Menu("第 \(page) 页") {
                                     ForEach(choices) { paper in
@@ -379,6 +509,32 @@ struct AssistantMessage: View {
                     }
                 }
             }
+            HStack(spacing: 3) {
+                CopyMessageButton(text: message.text, title: "复制回答")
+                IconButton("arrow.triangle.branch", "从这条回答分叉", size: 13) {
+                    w.branch(w.chat, through: message.id)
+                }
+                Spacer(minLength: 4)
+                Text(message.model ?? "").font(.system(size: 12)).lineLimit(1)
+            }.foregroundStyle(.secondary)
+        }
+        .sheet(isPresented: $editingNote) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("编辑阅读笔记").font(.title3.bold())
+                TextEditor(text: $draftNote)
+                    .font(.system(size: 15)).lineSpacing(5).padding(10)
+                    .scrollContentBackground(.hidden).background(.background, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("阅读笔记正文")
+                HStack {
+                    Text("支持 Markdown，修改只保存在本机。").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("取消") { editingNote = false }.keyboardShortcut(.cancelAction)
+                    Button("保存笔记") {
+                        update { $0.readingNote = draftNote }
+                        editingNote = false
+                    }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
+                }
+            }.padding(22).frame(minWidth: 500, idealWidth: 660, minHeight: 360, idealHeight: 540)
         }
     }
 }
@@ -441,10 +597,22 @@ struct QuoteRow: View {
 
 struct Composer: View {
     @Environment(Workspace.self) private var w
-    @LocalState private var height: CGFloat = 45
+    @LocalState private var height: CGFloat = 23
+    @LocalState private var rowWidth: CGFloat = 0
+    @LocalState private var actionsWidth: CGFloat = 230
     @LocalState private var focused = false
     @LocalState private var choosingChat = false
     @Environment(\.accessibilityReduceMotion) private var reduced
+
+    // Base the decision on the width of a single line, not the height of the
+    // wrapping editor. Otherwise the controls jump back and forth at the cutoff.
+    private var inline: Bool {
+        let room = rowWidth - actionsWidth - 72
+        let draft = w.chat.draft
+        guard room >= 170, draft.utf16.count < 160, !draft.contains("\n") else { return false }
+        return (draft as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 16)]).width < room
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             if let pending = w.reply, let tasks = pending.activity.plan {
@@ -490,7 +658,7 @@ struct Composer: View {
                                 }.foregroundStyle(.secondary)
                             }.containerRelativeFrame(.horizontal) { length, _ in
                                 w.attachments.count == 1 ? min(250, length) : min(245, (length - 7) / 2)
-                            }.background(Color.inkBlue.opacity(0.075), in: RoundedRectangle(cornerRadius: 12))
+                            }.overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline).allowsHitTesting(false) }
                         }
                     }
                 }.fixedSize(horizontal: false, vertical: true)
@@ -507,64 +675,73 @@ struct Composer: View {
                     }
                 }.frame(height: min(150, CGFloat(w.chat.quotes.count) * 75))
             }
-            ZStack(alignment: .topLeading) {
-                if w.chat.draft.isEmpty {
-                    Text(w.chat.quotes.isEmpty ? (w.attachments.isEmpty ? "输入问题或添加论文…" : "针对论文提问…") : "针对引用内容提问…")
-                        .font(.system(size: 15)).foregroundStyle(.tertiary).padding(.leading, 2).allowsHitTesting(false)
-                }
-                QuestionField(workspace: w, text: w.chat.draft, focus: w.focusComposer, height: $height, focused: $focused)
-                    .frame(height: height)
-            }.padding(.horizontal, 3).padding(.top, 3)
-            HStack(spacing: 9) {
-                Menu {
-                    Button("从 Mac 添加 PDF…") { w.selectFiles() }
-                    if let opened = w.opened, !w.chat.attachments.contains(opened.id) {
-                        Button("附上正在阅读的论文") { w.show(opened, attach: true) }
+            let compact = inline
+            ZStack(alignment: .bottom) {
+                // The same NSTextView stays mounted through line wraps and pane changes.
+                ZStack(alignment: .topLeading) {
+                    if w.chat.draft.isEmpty {
+                        Text(w.chat.quotes.isEmpty ? (w.attachments.isEmpty ? "输入问题或添加论文…" : "针对论文提问…") : "针对引用内容提问…")
+                            .font(.system(size: 16)).foregroundStyle(.secondary).lineLimit(1)
+                            .padding(.leading, 2).allowsHitTesting(false)
                     }
-                    Button("打开书库") { w.shelf = .all }
-                    let choices = w.library.papers.filter { !$0.archived && !w.chat.attachments.contains($0.id) }
-                    if !choices.isEmpty {
-                        Divider()
-                        Section("从书库添加") {
-                            ForEach(choices.prefix(20)) { paper in
-                                Button(String(paper.title.prefix(48))) { w.show(paper, attach: true) }
+                    QuestionField(workspace: w, text: w.chat.draft, focus: w.focusComposer, height: $height, focused: $focused)
+                        .frame(height: height)
+                }
+                .padding(.leading, compact ? 41 : 9).padding(.trailing, compact ? actionsWidth + 10 : 9)
+                .padding(.top, 7).padding(.bottom, compact ? 3 : 41)
+                HStack(spacing: 0) {
+                    Menu {
+                        Button("从 Mac 添加 PDF…") { w.selectFiles() }
+                        if let opened = w.opened, !w.chat.attachments.contains(opened.id) {
+                            Button("附上正在阅读的论文") { w.show(opened, attach: true) }
+                        }
+                        Button("打开书库") { w.shelf = .all }
+                        let choices = w.library.papers.filter { $0.inLibrary && !w.chat.attachments.contains($0.id) }
+                        if !choices.isEmpty {
+                            Divider()
+                            Section("从书库添加") {
+                                ForEach(choices.prefix(20)) { paper in
+                                    Button(String(paper.title.prefix(48))) { w.show(paper, attach: true) }
+                                }
                             }
                         }
-                    }
-                } label: {
-                    Image(systemName: "plus").font(.system(size: 15, weight: .medium))
-                        .frame(width: 29, height: 29).background(Color.primary.opacity(0.05), in: Circle())
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("添加论文").accessibilityLabel("添加论文")
-                ModelMenu()
-                Spacer(minLength: 0)
-                Button { choosingChat = true } label: {
-                    Image(systemName: "at").frame(width: 27, height: 28)
-                }.buttonStyle(HoverButton(radius: 14)).foregroundStyle(.secondary)
-                    .accessibilityLabel("引用其他会话").help("引用其他会话，包括已归档会话")
-                    .popover(isPresented: $choosingChat) { ChatChooser().environment(w) }
-                ContextIndicator()
-                let sending = w.reply != nil
-                let canSend = !w.attaching && (!w.chat.draft.trimmed.isEmpty || !w.chat.quotes.isEmpty || !w.attachments.isEmpty)
-                Button {
-                    if sending { w.reply?.task?.cancel() } else { w.send() }
-                } label: {
-                    Image(systemName: sending ? "stop.fill" : "arrow.up").font(.system(size: sending ? 12 : 16, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(.white).frame(width: 33, height: 33)
-                        .background(canSend || sending ? Color.inkBlue : Color.secondary.opacity(0.4), in: Circle())
-                }.buttonStyle(.plain).disabled(!canSend && !sending)
-                    .help(sending ? "停止生成" : "发送  ↩︎    换行  ⇧↩︎").accessibilityLabel(sending ? "停止生成" : "发送")
-            }
+                    } label: {
+                        Image(systemName: "plus").font(.system(size: 15, weight: .medium))
+                            .frame(width: 29, height: 29)
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(.primary).help("添加论文").accessibilityLabel("添加论文")
+                    Spacer(minLength: 0)
+                    HStack(spacing: 5) {
+                        ModelMenu().tint(.secondary)
+                        Button { choosingChat = true } label: {
+                            Image(systemName: "at").frame(width: 27, height: 28)
+                        }.buttonStyle(HoverButton(radius: 14)).foregroundStyle(.secondary)
+                            .accessibilityLabel("引用其他会话").help("引用其他会话，包括已归档会话")
+                            .popover(isPresented: $choosingChat) { ChatChooser().environment(w) }
+                        ContextIndicator()
+                        let sending = w.reply != nil
+                        let canSend = !w.attaching && (!w.chat.draft.trimmed.isEmpty || !w.chat.quotes.isEmpty || !w.attachments.isEmpty)
+                        Button {
+                            if sending { w.reply?.task?.cancel() } else { w.send() }
+                        } label: {
+                            Image(systemName: sending ? "stop.fill" : "arrow.up").font(.system(size: sending ? 12 : 16, weight: .semibold))
+                                .contentTransition(.symbolEffect(.replace))
+                                .foregroundStyle(.white).frame(width: 33, height: 33)
+                                .background(canSend || sending ? Color.inkBlue : Color.secondary.opacity(0.4), in: Circle())
+                        }.buttonStyle(.plain).disabled(!canSend && !sending)
+                            .help(sending ? "停止生成" : "发送  ↩︎    换行  ⇧↩︎").accessibilityLabel(sending ? "停止生成" : "发送")
+                    }.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionsWidth = $0 }
+                }
+            }.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
         }
-        .padding(12)
-        .glassPlate(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: Color.inkBlue.opacity(focused ? 0.10 : 0), radius: 12, y: 3)
+        .padding(10)
+        .background(Color.sheet, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: .black.opacity(focused ? 0.09 : 0.06), radius: 9, y: 3)
         .animation(reduced ? nil : .snappy(duration: 0.2), value: focused)
         .animation(reduced ? nil : .snappy(duration: 0.22), value: w.chat.attachments)
         .animation(reduced ? nil : .snappy(duration: 0.22), value: w.chat.quotes.count)
         .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(focused ? Color.inkBlue.opacity(0.43) : Color.hairline.opacity(0.6))
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(Color.primary.opacity(focused ? 0.20 : 0.12))
                 .allowsHitTesting(false)
         }
     }
@@ -625,7 +802,10 @@ struct QuestionField: NSViewRepresentable {
         input.workspace = workspace
         input.isRichText = false
         input.allowsUndo = true
-        input.font = .systemFont(ofSize: 15)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+        input.defaultParagraphStyle = paragraph
+        input.font = .systemFont(ofSize: 16)
         input.textColor = .labelColor
         input.drawsBackground = false
         input.textContainerInset = .zero
@@ -646,6 +826,7 @@ struct QuestionField: NSViewRepresentable {
         guard let input = view.documentView as? Input else { return }
         if !input.hasMarkedText(), input.string != text {
             input.string = text
+            input.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
             input.undoManager?.removeAllActions(withTarget: input)
             input.resizeInput()
         }
@@ -678,10 +859,16 @@ struct QuestionField: NSViewRepresentable {
             workspace?.saveSoon()
             resizeInput()
         }
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = newSize.width != frame.width
+            super.setFrameSize(newSize)
+            if changed && newSize.width > 0 { resizeInput() }
+        }
         func resizeInput() {
             guard let manager = layoutManager, let container = textContainer else { return }
             manager.ensureLayout(for: container)
-            let h = min(135, max(45, ceil(manager.usedRect(for: container).height + 5)))
+            let bottom = max(manager.usedRect(for: container).maxY, manager.extraLineFragmentRect.maxY)
+            let h = min(155, max(23, ceil(bottom + 3)))
             DispatchQueue.main.async { self.onSize?(h) }
         }
         override func keyDown(with event: NSEvent) {

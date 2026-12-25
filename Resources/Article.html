@@ -18,8 +18,9 @@ article{width:min(calc(100% - 76px),var(--width));margin:auto}
 .heading,.subheading{scroll-margin-top:12px;font-weight:700;margin-top:1.65em;margin-bottom:max(24px,1em);line-height:1.4}
 .heading{font-size:1.18em}
 .caption{font-size:.9em;line-height:1.48;margin-bottom:1.45em}
-.reference{font-size:.85em;line-height:1.45;margin:0 0 1em;padding-left:1.85em}
-.reference .source{text-indent:-1.85em}
+/* Keep hanging indents inside the text box measured for paragraph hover. */
+.reference{font-size:.85em;line-height:1.45;margin:0 0 1em}
+.reference>.source{padding-left:1.85em;text-indent:-1.85em}
 .parallel .repeated{display:none}
 .tableRow{font-size:.9em;line-height:1.46;margin:0;padding:.84em .3em;border-bottom:1px solid var(--edge)}
 .tableRow .zh{margin-top:.48em}
@@ -39,8 +40,8 @@ article{width:min(calc(100% - 76px),var(--width));margin:auto}
 .fields .sep{font-size:0}
 @media print{.rowset{max-height:none;overflow:visible}}
 .eyebrow{font-weight:600;margin-top:1.5em;margin-bottom:.65em}
-.list-item{padding-left:1.1em;margin-bottom:.72em}
-.list-item>.source,.list-item>.zh{text-indent:-1.1em}
+.list-item{margin-bottom:.72em}
+.list-item>.source,.list-item>.zh{padding-left:1.1em;text-indent:-1.1em}
 .indices{display:inline-grid;vertical-align:middle;line-height:1.06;margin:0 .08em 0 .04em;align-items:start}
 .indices sup,.indices sub{font-size:.68em;grid-column:1}
 .indices sup{grid-row:1}

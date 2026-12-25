@@ -6,25 +6,51 @@ struct EditPanel: View {
     @Environment(\.dismiss) private var dismiss
     @LocalState private var name = ""
     @LocalState private var authors = ""
-    @LocalState private var folderID: UUID?
+    @LocalState private var folderIDs: [UUID] = []
+    @LocalState private var parent: UUID?
     var title: String {
         switch item {
-        case .newFolder: return "新建文件夹"
-        case .folder: return "重命名文件夹"
+        case .newFolder(let id, _): return id == nil ? "新建文件夹" : "新建子文件夹"
+        case .folder: return "编辑文件夹"
         case .paper: return "编辑题录"
         case .chat: return "重命名对话"
         }
     }
+    private var parentChoices: [Library.FolderRow]? {
+        switch item {
+        case .newFolder: return w.library.folderRows()
+        case .folder(let folder):
+            // A folder cannot become a child of itself or of one of its descendants.
+            return w.library.folderRows(collapsed: [folder.id]).filter { $0.id != folder.id }
+        default: return nil
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
             Text(title).font(.system(size: 18, weight: .semibold))
             TextField("名称", text: $name, axis: .vertical).lineLimit(1...4)
+            if let parentChoices {
+                Picker("位置", selection: $parent) {
+                    Text("我的书库").tag(nil as UUID?)
+                    ForEach(parentChoices) { row in Text(row.path).tag(Optional(row.id)) }
+                }
+                if case .newFolder(_, let ids) = item, !ids.isEmpty {
+                    Text("同时添加所选的 \(ids.count) 篇论文").foregroundStyle(.secondary)
+                }
+            }
             if case .paper(let paper) = item {
                 TextField("作者", text: $authors)
-                Picker("文件夹", selection: $folderID) {
-                    Text("未分类").tag(nil as UUID?)
-                    ForEach(w.library.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
-                }
+                Menu {
+                    ForEach(w.library.folderRows()) { row in
+                        Toggle(row.path, isOn: Binding(get: { folderIDs.contains(row.id) }, set: {
+                            if $0 { folderIDs.append(row.id) } else { folderIDs.removeAll { $0 == row.id } }
+                        }))
+                    }
+                } label: {
+                    let names = w.library.folderRows().filter { folderIDs.contains($0.id) }.map(\.path)
+                    Label(names.joined(separator: "、").ifEmpty("未分类"), systemImage: "folder").lineLimit(1)
+                }.disabled(w.library.folders.isEmpty)
                 Text(paper.filename).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
@@ -32,14 +58,17 @@ struct EditPanel: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存") {
                     switch item {
-                    case .newFolder:
-                        let folder = Folder(name: name.trimmed)
+                    case .newFolder(_, let ids):
+                        let folder = Folder(name: name.trimmed, parent: parent)
                         w.library.folders.append(folder)
-                        w.shelf = .folder(folder.id)
+                        if !ids.isEmpty { w.file(ids, in: folder.id) }
+                        if ids.isEmpty || w.shelf != nil { w.shelf = .folder(folder.id) }
                     case .folder(let folder):
-                        if let i = w.library.folders.firstIndex(where: { $0.id == folder.id }) { w.library.folders[i].name = name.trimmed }
+                        if let i = w.library.folders.firstIndex(where: { $0.id == folder.id }) {
+                            w.library.folders[i] = Folder(id: folder.id, name: name.trimmed, parent: parent)
+                        }
                     case .paper(let paper):
-                        w.updatePaper(paper.id) { $0.title = name.trimmed; $0.authors = authors.trimmed; $0.folder = folderID }
+                        w.updatePaper(paper.id) { $0.title = name.trimmed; $0.authors = authors.trimmed; $0.folderIDs = folderIDs }
                     case .chat(let chat):
                         if let i = w.library.chats.firstIndex(where: { $0.id == chat.id }) { w.library.chats[i].name = name.trimmed }
                     }
@@ -50,9 +79,9 @@ struct EditPanel: View {
         }.textFieldStyle(.roundedBorder).padding(24).frame(width: 410)
         .onAppear {
             switch item {
-            case .newFolder: break
-            case .folder(let folder): name = folder.name
-            case .paper(let paper): name = paper.title; authors = paper.authors; folderID = paper.folder
+            case .newFolder(let id, _): parent = id
+            case .folder(let folder): name = folder.name; parent = folder.parent
+            case .paper(let paper): name = paper.title; authors = paper.authors; folderIDs = paper.folderIDs
             case .chat(let chat): name = chat.title
             }
         }

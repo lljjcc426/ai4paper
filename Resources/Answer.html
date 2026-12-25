@@ -3,25 +3,39 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>
-:root{color-scheme:light dark;--ink:#202126;--accent:#365dcc;--quiet:#737788;--rule:#81869935}
-@media(prefers-color-scheme:dark){:root{--ink:#efeff4;--accent:#9bb8ff;--quiet:#b4b7c1}}
+:root{color-scheme:light dark;--ink:#101113;--accent:#295dc9;--quiet:#646569;--rule:#81869926;--border:#80858c38;--soft:#87899118;--blue:#3681ff;--green:#007958;--red:#ca3030;--mint:#d1fae5;--rose:#fee2e2;--sky:#dfebff}
+@media(prefers-color-scheme:dark){:root{--ink:#efeff4;--accent:#9bb8ff;--quiet:#b4b7c1;--green:#79e6b4;--red:#ff9898;--mint:#153d32;--rose:#52252b;--sky:#243758;--blue:#6aabff;--soft:#ffffff12;--border:#ffffff2a}}
 *{box-sizing:border-box}
 html,body{margin:0;background:transparent;overflow:hidden}
-body{font:15px/1.64 -apple-system,'PingFang SC',sans-serif;color:var(--ink);overflow-wrap:anywhere;user-select:text}
+body{font:16px/1.63 -apple-system,'PingFang SC',sans-serif;color:var(--ink);overflow-wrap:anywhere;user-select:text}
 main{display:flow-root;padding-block:1px}
-main>:first-child{margin-top:0}main>:last-child{margin-bottom:0}
-p,ul,ol,blockquote,pre,table{margin:0 0 .72em}
-li>p:last-child{margin-bottom:0}
-li+li{margin-top:.32em}ul,ol{padding-left:1.45em}li::marker{color:var(--quiet)}
-h1,h2,h3,h4,h5,h6{margin:1em 0 .42em;font-size:1.05em;line-height:1.4}h1,h2{font-size:1.14em}
+main>:first-child{margin-top:0}main>:last-child,li>:last-child,blockquote>:last-child{margin-bottom:0}
+p,ul,ol,blockquote,.code,.table{margin:0 0 .94em}
+li+li{margin-top:.4em}
+ul,ol{padding-left:1.48em}li{padding-left:.18em}
+li>ul,li>ol{margin-top:.32em}
+li.task{list-style:none;position:relative}
+.task>input,.task>p>input{position:absolute;left:-1.4em;top:.32em;width:1em;height:1em;font:inherit;margin:0;accent-color:var(--accent)}
+input:enabled,button{cursor:pointer}
+h1,h2,h3,h4,h5,h6{margin:1.25em 0 .56em;font-size:1em;line-height:1.47;font-weight:600}
+h1{font-size:1.25em}h2{font-size:1.12em}h3{font-size:1.02em}
 strong{font-weight:600}a{color:var(--accent);text-underline-offset:3px}
-blockquote{padding-left:.8em;border-left:3px solid var(--rule);color:var(--quiet)}
-hr{border:0;border-top:1px solid var(--rule)}
-pre,code{font:13px/1.6 ui-monospace,monospace;background:#868b9919;border-radius:5px;padding:2px 4px}
-pre{padding:10px 12px;border-radius:10px;overflow:auto}pre code{padding:0;background:none}
-table{display:block;overflow-x:auto;border-collapse:collapse;font-size:.92em}
-th,td{text-align:left;vertical-align:top;padding:.32em .65em;border:1px solid var(--rule);min-width:5em}
-tr>:first-child{min-width:7.5em}
+blockquote{padding-left:1em;border-left:4px solid var(--rule)}
+hr{border:0;border-top:1px solid var(--rule);margin:1.45em 0}
+pre,code{font:13.5px/1.6 ui-monospace,monospace}
+code{background:#868b991a;padding:2px 5px;border-radius:5px}
+.code{background:#868b9912;border:1px solid var(--rule);border-radius:14px;overflow:hidden}
+.code header{display:flex;align-items:center;justify-content:space-between;color:var(--quiet);padding:7px 14px;font-size:12px;user-select:none}
+.code button,.paper-note button,.figure-actions button{font:inherit;color:inherit;background:transparent;border:none;padding:4px 7px;border-radius:7px}
+.code button:first-of-type{margin-left:auto}
+.code button:hover,.paper-note button:hover,.figure-actions button:hover,.code button[aria-pressed=true]{color:var(--ink);background:var(--soft)}
+.code.wrap pre{white-space:pre-wrap;overflow-wrap:anywhere}
+pre{padding:3px 14px 14px;margin:0;overflow:auto}pre code{padding:0;background:none}
+.table{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px;line-height:1.45}
+th,td{text-align:left;vertical-align:top;padding:.56em .7em;border-bottom:1px solid var(--rule);min-width:5em}
+th{font-weight:600}tbody tr:last-child td{border-bottom:none}
+tr>:first-child{min-width:7.5em;padding-left:0}
 math{font:1.06em 'STIX Two Math','STIXGeneral',math}
 mtd{padding-block:.32em}
 mtable[columnalign="right left"]>mtr>mtd:first-child{text-align:right;padding-right:0}
@@ -34,6 +48,144 @@ munderover{margin-inline:.12em}
 .tex:not(.display) .katex{padding:2px 1px}
 .tex.error{font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 ::selection{background:#9ea9ff66}
+.visual,.table-options{container-type:inline-size;margin:0 0 1em;line-height:1.6;font-size:16px}
+.visual{position:relative;border:1px solid var(--border);border-radius:16px;padding:15px}
+.visual strong{font-weight:550}
+.visual .headline{display:block;font-weight:600;margin-bottom:9px}
+.muted-text{font-size:14px;color:var(--quiet);line-height:1.55}
+.visual>.muted-text+*,.visual>figcaption{margin-top:10px}
+.visual .detail,.visual .muted-text,.visual .point,.visual strong{white-space:pre-line}
+.parallel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:10px}
+.node{padding:11px 12px;border-radius:10px;border:1px solid var(--border);min-width:0}
+.node strong{display:block}
+.flow{padding:12px;text-align:center}
+.flow>.headline,.flow>.muted-text{text-align:left}
+.flow .node,.flow .point{text-align:center}
+.flow .detail,.compare .detail{font-size:14px;color:var(--quiet);margin-top:2px}
+.flow .parallel:first-child>.node:only-child,.flow.compact .node{border-color:transparent}
+.flow .parallel:nth-last-child(1 of .parallel)>.node:only-child:not(.good,.bad){background:var(--soft)}
+.flow .phase:not(:first-child){border-top:1px solid var(--border);padding-top:13px;margin-top:16px}
+.flow .connector{line-height:1.2;margin:10px 0;font-size:16px;color:var(--quiet);user-select:none}
+.flow.compact .node{padding:4px 6px}
+.flow.compact .connector{margin:2px 0}
+.flow .node:has(.point){padding:9px}
+.node .point:is(.good,.bad,.muted){font-size:14px;border-radius:7px;margin-top:7px;padding:6px}
+.visual .good{background:var(--mint);color:var(--green);border-color:transparent}
+.visual .bad{background:var(--rose);color:var(--red);border-color:transparent}
+.visual .muted{background:var(--soft)}
+.node:is(.good,.bad) .detail{color:inherit}
+.verdict{display:inline-flex;justify-content:center;align-items:center;border-radius:50%;border:1.5px solid;width:16px;height:16px;line-height:1;font-size:13px}
+.compare{border:none;padding:0}
+.compare .parallel{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+.compare .node{border-radius:14px;padding:12px}
+.compare .point:not(.point+.point){margin-top:14px}
+.steps{padding:12px}
+.step,.bridge{display:grid;grid-template-columns:44px auto;gap:9px;align-items:center}
+.step .node{border:none;padding:0}
+.ordinal{display:grid;place-items:center;height:44px;font-size:18px;border-radius:9px;background:var(--soft);font-weight:550}
+.step:nth-child(1 of .step) .ordinal{background:var(--sky);color:var(--accent)}
+.step:nth-child(2 of .step) .ordinal{background:var(--mint);color:var(--green)}
+.bridge{margin:4px 0 6px}.bridge span{text-align:center}
+.choices{display:flex;gap:3px;flex-wrap:wrap;margin-bottom:9px}
+.choices button{font:14px/1.45 -apple-system,sans-serif;color:var(--quiet);background:transparent;padding:6px 14px;border-radius:18px;border:0;max-width:100%;overflow-wrap:anywhere}
+.choices button:is(:hover,[aria-pressed=true]){color:var(--ink);background:var(--soft)}
+.choices button[aria-pressed=true]{font-weight:550}
+.table-options .table{margin-bottom:0}
+.table-options .choices button{font-size:13px;padding:4px 11px}
+.bar{margin-top:12px;font-size:14px;font-variant-numeric:tabular-nums}
+.ends{display:flex;gap:8px;align-items:baseline;justify-content:space-between}
+.ends strong{font-weight:550;font-size:16px;color:var(--ink);flex-shrink:0}
+.track{background:var(--soft);height:11px;border-radius:9px;margin-top:4px;position:relative}
+.fill{border-radius:9px;height:100%;background:var(--blue)}
+.fill.base{background:#a1a7b1}.fill.below{background:#d97706}
+.zero{position:absolute;inset-block:0;width:1px;background:var(--quiet)}
+.plot{position:relative;height:clamp(165px,47cqw,340px);margin:17px 5% 36px 4.4em;cursor:crosshair;user-select:none;touch-action:none}
+.plot svg{width:100%;height:100%;overflow:visible;position:relative;display:block}
+.area{fill:var(--blue);opacity:.085}
+.trace{fill:none;stroke:var(--blue);stroke-width:3.5;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.yname,.xname{font-size:clamp(15px,2.7cqw,20px);font-weight:500}
+.yname{margin:14px 0 0 11%}.xname{text-align:center;margin-bottom:17px}
+.ytick,.xtick{position:absolute;color:var(--quiet);font-size:clamp(11px,2.4cqw,17px);white-space:nowrap}
+.ytick{left:0;right:0;border-top:1px dashed var(--border)}
+.ytick span{position:absolute;right:calc(100% + 9px);transform:translateY(-50%)}
+.ytick:first-child{border-top:1px solid var(--quiet)}
+.xtick{top:calc(100% + 6px);transform:translateX(-50%)}
+.guide{position:absolute;bottom:0;border-left:1.5px dashed var(--blue)}
+.dot{position:absolute;background:var(--blue);border:2px solid Canvas;border-radius:50%;width:16px;height:16px;transform:translate(-50%,-50%);box-shadow:0 1px 3px #0001}
+.visual input[type=range]{display:block;appearance:none;width:100%;margin:10px 0 18px;background:var(--soft);height:18px;border-radius:12px}
+.visual input[type=range]::-webkit-slider-thumb{appearance:none;background:Canvas;border:1px solid var(--border);box-shadow:0 1px 3px #0002;border-radius:50%;width:20px;height:20px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr));gap:10px;padding:14px 0 9px;border-top:1px solid var(--border);font-variant-numeric:tabular-nums}
+.stats strong{font-size:18px}.correct{color:var(--green)}.wrong{color:var(--red)}.retained{color:var(--accent)}
+.visual:has(.saving){background:Canvas}
+.visual .metric{font-size:24px;font-weight:600;line-height:1.5;font-variant-numeric:tabular-nums}
+.trace-row{display:flex;gap:5px;margin:9px 0;flex-wrap:wrap}
+.trace-row span{border-radius:50%;width:24px;text-align:center;font-weight:600;line-height:24px}
+.outcome{border-top:1px solid var(--rule);padding:10px 0;font-size:14px}
+.scenarios .parallel{margin-bottom:12px}
+.scenarios .node{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.scenarios .node .detail{flex-basis:100%}
+.proportions{display:flex;margin:10px 0 16px;overflow:hidden;border-radius:9px}
+.proportions span{font-size:13px;line-height:31px;text-align:center;font-weight:550;color:white;white-space:nowrap;overflow:hidden}
+.dist-line{display:grid;grid-template-columns:11px 1fr auto minmax(42px,auto);gap:11px;align-items:center;padding:7px 0;font-variant-numeric:tabular-nums}
+.dist-line strong{text-align:right}
+.swatch,.legend span:before{display:inline-block;width:11px;height:11px;border-radius:3px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;color:var(--quiet)}
+.legend span:before{content:"";background:var(--blue);margin-right:6px}
+.legend span+span:before,.pair+.pair .fill{background:#16a681}
+.pairs .ends{margin:17px 0 6px}
+.pairs .ends strong{font-size:15px;flex-shrink:1}
+.delta{color:var(--quiet);font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(5em,auto);align-items:center;gap:8px;text-align:right;font-size:14px;font-variant-numeric:tabular-nums}
+.pair .track{margin:0}
+.pairs .muted-text{margin-top:12px}
+.probability{height:9px;border-radius:8px;background:linear-gradient(to right,var(--blue) var(--once),#16a681 var(--once),#16a681 var(--many),var(--soft) var(--many));margin-bottom:12px}
+.atLeastOne .stats div+div>strong{color:var(--green)}
+.quiz{border:0;padding:0}
+.prompt{font-weight:550;margin:18px 0 7px}
+.solution{font-size:15px;margin:7px 0;padding:10px 14px;background:var(--soft);border-radius:10px}
+summary{cursor:pointer;color:var(--quiet);font-size:14px;width:fit-content}
+summary:hover{color:var(--ink)}
+.visual:has(.figure-actions)>:is(.headline,.choices,.legend,.bar):first-child{padding-right:28px}
+.table-options .visual{margin-bottom:0}
+.figure-actions{position:absolute;right:6px;top:6px;z-index:1;font-size:13px;text-align:left;color:var(--ink);opacity:0}
+.figure-actions summary{list-style:none;font-size:12px;letter-spacing:1px;padding:3px 6px;border-radius:10px;background:Canvas}
+.figure-actions summary::-webkit-details-marker{display:none}
+.figure-actions[open] summary,.figure-actions summary:hover{background:var(--soft)}
+.figure-actions>div{position:absolute;top:100%;right:0;background:Canvas;border:1px solid var(--rule);border-radius:11px;padding:4px;box-shadow:0 3px 18px #0002}
+.figure-actions button{display:block;text-align:left;white-space:nowrap;padding:5px 12px}
+.visual:is(:hover,:focus-within,.show-data)>.figure-actions,.figure-actions[open]{opacity:1}
+.figure-actions.saving{visibility:hidden}
+.downloaded{position:absolute;top:6px;right:6px;padding:5px 10px;font-size:13px;background:Canvas;border-radius:9px;box-shadow:0 1px 8px #0002;color:var(--green);z-index:2}
+.visual:has(.saving) .downloaded{display:none}
+.visual.show-data{padding:15px;border:1px solid var(--border)}
+.visual.show-data>:not(.headline,.figure-actions,.figure-data,.downloaded){display:none}
+.figure-data{margin:20px 0 0}
+.paper-note{border:1px solid var(--border);border-radius:16px;margin:20px 0;overflow:hidden}
+.paper-note header{display:flex;flex-wrap:wrap;gap:2px;align-items:center;border-bottom:1px solid var(--rule);padding:8px 12px;color:var(--quiet);font-size:13px}
+.paper-note header strong{margin-right:auto;color:var(--ink);font-size:14px}
+.note-body{padding:18px}
+.note-body>:first-child{margin-top:0}
+.note-body>:last-child{margin-bottom:0}
+.citation{display:inline-flex;vertical-align:middle;align-items:center;white-space:nowrap;margin:0 2px;border:none;background:var(--soft);color:var(--quiet);font:12px/1.6 -apple-system,sans-serif;border-radius:10px;padding:0 7px}
+.citation:hover{color:var(--accent);background:var(--sky)}
+.task-list{border:1px solid var(--border);border-radius:15px;padding:44px 14px 15px 40px;position:relative}
+.task-list:before,.task-list:after{position:absolute;left:16px;right:16px}
+.task-list:before{top:12px;content:attr(data-progress);font:13px/1.4 -apple-system,sans-serif;color:var(--quiet)}
+.task-list:after{content:'';top:33px;height:4px;border-radius:6px;background:linear-gradient(to right,var(--blue) var(--progress),var(--soft) var(--progress))}
+.task-list>.task:has(input:checked){color:var(--quiet);text-decoration:line-through}
+@container(max-width:420px){
+  .parallel{grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr));gap:6px}
+  .node{padding:7px;font-size:15px}
+  .plot{margin-left:44px;margin-right:19px}
+  .stats{grid-template-columns:repeat(auto-fit,minmax(min(62px,100%),1fr));gap:5px}
+  .stats .muted-text{font-size:12px}.stats strong{font-size:16px}
+  .choices button{padding:5px 10px}
+  .proportions span{font-size:11px}
+  .dist-line{gap:6px;font-size:14px}
+  .note-body{padding:13px}
+  .visual .metric{font-size:19px}
+}
+
 </style></head>
 <body><main></main>
 <script>
@@ -91,9 +243,158 @@ md.inline.ruler2.before('balance_pairs','cjkStrong',({tokens,delimiters})=>{
     i++
   }
 })
-function render(source){
-  answer.innerHTML=md.render(source)
-  for(const el of answer.querySelectorAll('.tex')){
+// Use Markdown token boundaries so that headings printed inside code examples
+// cannot start a notebook. Also recognise saved answers predating note fences.
+function answerMarkup(source,revision,streaming){
+  if(!source.includes('note')&&(streaming||!source.includes('笔记')))return md.render(source)
+  const env={},tokens=md.parse(source,env)
+  const build=t=>md.renderer.render(t,md.options,env)
+  let start=tokens.findIndex(t=>t.type==='fence'&&t.level===0&&t.info.trim()==='note')
+  let end=start+1
+  let original
+  if(start>=0)original=tokens[start].content.trim()
+  else{
+    if(streaming)return build(tokens)
+    start=tokens.findIndex((t,i)=>t.type==='heading_open'&&t.level===0&&/论文(?:阅读|精读)?笔记|可直接保存的.*笔记/.test(tokens[i+1].content))
+    if(start<0)return build(tokens)
+    const level=tokens[start].tag
+    end=start+3
+    while(end<tokens.length){
+      const t=tokens[end]
+      if(t.level===0&&((t.type==='heading_open'&&t.tag<=level)||t.type==='hr'||
+          (t.type==='paragraph_open'&&/^(?:\*\*)?(?:知识盲区|读懂检查|自测题)/.test(tokens[end+1].content))))break
+      end++
+    }
+    original=source.split('\n').slice(tokens[start].map[1],tokens[end]?.map?.[0]).join('\n').trim()
+    if(!original)return build(tokens)
+    start+=3
+  }
+  if(streaming)return build(tokens.slice(0,start))+'<section class="paper-note"><header>正在整理笔记…</header><div class="note-body">'+md.render(original)+'</div></section>'+build(tokens.slice(end))
+  const note=revision??original
+  const body='<section class="paper-note" data-source="'+md.utils.escapeHtml(note)+'"><header><strong>阅读笔记</strong></header><div class="note-body">'+md.render(note)+'</div></section>'
+  return build(tokens.slice(0,start))+body+build(tokens.slice(end))
+}
+function linkPages(container,pages){
+  if(!pages.length)return
+  const walker=document.createTreeWalker(container,NodeFilter.SHOW_TEXT)
+  const parts=[]
+  for(let t=walker.nextNode();t;t=walker.nextNode()){
+    if(t.data.includes('页')&&!t.parentElement?.closest('a, button, code, pre, .tex, .task, summary'))parts.push(t)
+  }
+  for(const text of parts){
+    const pattern=/\[\s*(?:(?:P|附件\s*)(\d+)\s*[,，·:：]?\s*)?第\s*(\d+)(?:\s*[-–—至]\s*(\d+))?\s*页\s*\]/gi
+    const group=document.createDocumentFragment()
+    let at=0
+    for(const m of text.data.matchAll(pattern)){
+      const index=m[1]?Number(m[1])-1:pages.length===1?0:-1
+      const page=Number(m[2])
+      if(!(page>0&&page<=pages[index]))continue
+      const link=document.createElement('button')
+      link.className='citation'
+      link.textContent=m[0].slice(1,-1)
+      link.title='打开原文 · '+link.textContent
+      link.onclick=()=>window.webkit.messageHandlers.answer.postMessage({page, index})
+      group.append(text.data.slice(at,m.index),link)
+      at=m.index+m[0].length
+    }
+    if(at){group.append(text.data.slice(at));text.replaceWith(group)}
+  }
+}
+function progress(){
+  for(const list of answer.querySelectorAll('.task-list')){
+    const boxes=[...list.querySelectorAll(':scope > .task > input, :scope > .task > p > input')]
+    const done=boxes.filter(b=>b.checked).length
+    list.dataset.progress=done+' / '+boxes.length+' 已完成'
+    list.style.setProperty('--progress',100*done/boxes.length+'%')
+    const heading=list.previousElementSibling
+    if(heading&&heading.matches('p,h2,h3,h4,h5,h6')&&/检查|自测|完成/.test(heading.textContent)){
+      const label=heading.querySelector('strong')??heading
+      if(!label.childElementCount)label.textContent=label.textContent.replace(/\d+\s*\/\s*\d+/,done+'/'+boxes.length)
+    }
+  }
+}
+let blocks=[],pageKey=''
+function render(source,checked=null,interactive=false,streaming=false,note=null,pages=[],canEdit=false){
+  // Keep completed blocks mounted as a reply streams in. Markdown can still
+  // revise earlier blocks (for instance, when a table delimiter arrives).
+  const next=document.createElement('template')
+  next.innerHTML=answerMarkup(source,note,streaming)
+  const children=Array.from(next.content.children)
+  const html=children.map(el=>el.outerHTML)
+  const key=pages.join(',')+canEdit
+  if(key!==pageKey){blocks=[];pageKey=key}
+  let keep=0
+  while(keep<html.length && blocks[keep]===html[keep])keep++
+  while(answer.children.length>keep)answer.lastElementChild.remove()
+  const fresh=document.createDocumentFragment()
+  fresh.append(...children.slice(keep))
+  AnswerVisuals.decorate(fresh,streaming)
+  for(const section of fresh.querySelectorAll('.paper-note[data-source]')){
+    const bar=section.querySelector('header')
+    const copy=document.createElement('button')
+    copy.textContent='复制笔记'
+    copy.onclick=()=>{
+      window.webkit.messageHandlers.answer.postMessage({copy:section.dataset.source})
+      copy.textContent='已复制'
+      setTimeout(()=>copy.textContent='复制笔记',1500)
+    }
+    bar.append(copy)
+    if(canEdit){
+      const edit=document.createElement('button')
+      edit.textContent='编辑笔记'
+      edit.onclick=()=>window.webkit.messageHandlers.answer.postMessage({note:section.dataset.source})
+      bar.append(edit)
+    }
+  }
+  linkPages(fresh,pages)
+  answer.append(fresh)
+  blocks=html
+  // A closing fence can leave the HTML unchanged. Only re-evaluate a placeholder.
+  if(answer.lastElementChild?.classList.contains('pending'))blocks.pop()
+  for(const li of answer.querySelectorAll('li:not(.task)')){
+    const lead=(li.querySelector(':scope > p')??li).firstChild
+    const marker=lead?.nodeType===3 && lead.data.match(/^\[([ xX])\]\s+/)
+    if(!marker)continue
+    lead.deleteData(0,marker[0].length)
+    const box=document.createElement('input')
+    box.type='checkbox'
+    box.defaultChecked=marker[1]!==' '
+    box.setAttribute('aria-label',li.textContent.trim())
+    li.classList.add('task')
+    li.parentElement.classList.add('task-list')
+    lead.before(box)
+  }
+  answer.querySelectorAll('input[type=checkbox]').forEach((box,i)=>{
+    box.disabled=!interactive
+    box.checked=checked===null?box.defaultChecked:checked.includes(i)
+  })
+  progress()
+  for(const table of answer.querySelectorAll('table:not(.table > table)')){
+    const wrapper=document.createElement('div')
+    wrapper.className='table'
+    table.replaceWith(wrapper)
+    wrapper.append(table)
+  }
+  for(const pre of answer.querySelectorAll('pre:not(.code > pre)')){
+    const code=pre.querySelector('code')
+    const wrapper=document.createElement('div'),bar=document.createElement('header'),button=document.createElement('button')
+    wrapper.className='code'
+    bar.textContent=code.className.replace(/^language-/,'')||'代码'
+    button.textContent='复制代码'
+    button.onclick=()=>{
+      window.webkit.messageHandlers.answer.postMessage({copy:code.textContent})
+      button.textContent='已复制'
+      setTimeout(()=>button.textContent='复制代码',1500)
+    }
+    const wrap=document.createElement('button')
+    wrap.textContent='自动换行'
+    wrap.setAttribute('aria-pressed','false')
+    wrap.onclick=()=>wrap.setAttribute('aria-pressed',wrapper.classList.toggle('wrap'))
+    bar.append(button,wrap)
+    pre.replaceWith(wrapper)
+    wrapper.append(bar,pre)
+  }
+  for(const el of answer.querySelectorAll('.tex:not([data-notation]):not(.error)')){
     const value=el.textContent
     try{
       katex.render(value,el,{output:'mathml',displayMode:el.classList.contains('display'),trust:false,maxSize:20,strict:'ignore'})
@@ -106,6 +407,12 @@ function render(source){
   }
   fit()
 }
+answer.addEventListener('change',event=>{
+  if(event.target.type!=='checkbox')return
+  progress()
+  const checked=Array.from(answer.querySelectorAll('input[type=checkbox]')).flatMap((box,i)=>box.checked?[i]:[])
+  window.webkit.messageHandlers.answer.postMessage({checked})
+})
 window.addEventListener('resize',fit)
 new ResizeObserver(()=>{
   const {width,height}=answer.getBoundingClientRect()

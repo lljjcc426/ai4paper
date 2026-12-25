@@ -194,8 +194,9 @@ import SwiftUI
     <img src="https://example.org/image">
     """#
     var measured: CGFloat = 0
+    var checked = [Int]()
     let view = AnswerView(text: source, height: Binding(get: { measured }, set: { measured = $0 }),
-                          failed: .constant(false))
+                          failed: .constant(false), onCheck: { checked = $0 })
     let coordinator = view.makeCoordinator()
     let web = view.makeDocument(coordinator)
     defer { AnswerView.dismantleNSView(web, coordinator: coordinator) }
@@ -218,6 +219,19 @@ import SwiftUI
     for _ in 0..<100 where measured == narrowHeight { try await Task.sleep(for: .milliseconds(20)) }
     #expect(measured < narrowHeight)
     #expect(coordinator.sizes.map(\.width) == [301, 746])
+    let controls = try await web.evaluateJavaScript(#"""
+        const sample="## 阅读计划\n\n> 一段引文\n\n- [ ] **第一步**\n- [x] 第二步\n\n~~~swift\nprint(2)\n~~~"
+        render(sample,null,true)
+        const first=answer.querySelector('input')
+        first.click()
+        const count=answer.querySelectorAll('input:checked').length
+        render(sample+'\n\n新段落',[1],true);
+        [answer.querySelector('h2').textContent,answer.querySelector('blockquote p').textContent,
+         answer.querySelectorAll('li.task').length,count,first===answer.querySelector('input'),first.checked,
+         answer.querySelector('.code button').textContent,answer.querySelector('pre code').textContent.trim()].join('|')
+        """#)
+    #expect(controls as? String == "阅读计划|一段引文|2|2|true|false|复制代码|print(2)")
+    #expect(checked == [0, 1])
 }
 
 @Test func authorFootnotesStayOutsideMathContinuations() {
@@ -259,7 +273,7 @@ import SwiftUI
     let store = Papers(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     let w = Workspace(files: store)
     w.reader.bilingual = true
-    let entry = "[7] A. Lee. A small experiment. 2024."
+    let entry = "[7] A. Lee, B. Kim, and C. Jones. A small experiment with a title long enough to wrap onto a second line. 2024."
     w.reader.pages = [[Paragraph(original: "See [7].", translation: "见 [7]。", role: .body),
                        Paragraph(original: "References", translation: "参考文献", role: .heading),
                        Paragraph(original: entry, translation: "旧版题名译文", role: .reference),
@@ -284,6 +298,12 @@ import SwiftUI
     for _ in 0..<100 where w.reader.target == nil { try await Task.sleep(for: .milliseconds(10)) }
     #expect(w.reader.target?.quote.text == entry)
     #expect(w.reader.target?.blockRole == .reference && w.reader.target?.translation == nil)
+    let outline = try #require(w.reader.target?.outlines.first)
+    let bounds = try await web.evaluateJavaScript("""
+        const entryBox = item.parentElement.getBoundingClientRect()
+        ;[entryBox.x, entryBox.y, entryBox.width, entryBox.height]
+        """)
+    #expect(bounds as? [CGFloat] == [outline.minX, outline.minY, outline.width, outline.height])
 }
 
 @MainActor @Test func manualSelectionAcrossPagesOnlyTintsSelectedText() async throws {
@@ -458,4 +478,145 @@ import SwiftUI
           row.childElementCount===6,row.textContent==='示例 12 — 面积 — 10 — 15 — 训练 — 说明']
         """)
     #expect(result as? [Bool] == [true,true,true,true,true,true])
+}
+
+@MainActor @Test func answerFiguresAreInteractiveAndKeepTheOriginalData() async throws {
+    let source = #"""
+    ~~~visual
+    {"type":"flow","rows":[{"phase":"准备"},"问题",["左","右"],{"title":"验证","lines":[{"text":"通过","tone":"good"}]}]}
+    ~~~
+
+    ~~~visual
+    {"type":"steps","items":[{"title":"<img src=x>","next":"通过后"},"结束"]}
+    ~~~
+
+    ~~~visual
+    {"type":"compare","items":["方法甲","方法乙"]}
+    ~~~
+
+    ~~~visual
+    {"type":"bars","unit":"%","baseline":50,"items":[["甲",82.4],["乙",50],["丙",20]]}
+    ~~~
+
+    ~~~visual
+    {"type":"curve","xLabel":"轮数","yLabel":"得分","x":[1,2,4],"series":{"甲":[2,3,5],"乙":[3,7,8]}}
+    ~~~
+
+    ~~~visual
+    {"type":"sampling"}
+    ~~~
+
+    1. **流程**：预处理 → 训练 → 验证
+
+    | 模型 | 得分 | 备注 |
+    | --- | --- | --- |
+    | A | 73.10% | 甲 |
+    | B | 56% | 乙 |
+
+    - [ ] 核对
+    """#
+    var checked = [Int]()
+    let view = AnswerView(text: source, height: .constant(24), failed: .constant(false), onCheck: { checked = $0 })
+    let co = view.makeCoordinator()
+    let web = view.makeDocument(co)
+    defer { AnswerView.dismantleNSView(web, coordinator: co) }
+    web.setFrameSize(NSSize(width: 301, height: 24))
+    for _ in 0..<150 where co.sizes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    let content = try await web.evaluateJavaScript("""
+        const one = sel => answer.querySelector(sel)
+        const count = sel => answer.querySelectorAll(sel).length
+        const stats = () => [...answer.querySelectorAll('.sampling .stats strong')].map(n=>n.textContent).join(',')
+        const initial = stats()
+        const yAxisClear = one('.sampling .ytick span').getBoundingClientRect().right < one('.sampling .plot').getBoundingClientRect().left
+        one('.table-options button:last-child').click()
+        one('.curve button:last-child').click()
+        ;[count('.flow .good'),count('.steps .ordinal'),count('img'),count('.compare .node'),count('.flow.compact'),
+          one('.bars .base').style.width,one('.bars .below').style.width,one('.table-options .bar strong').textContent,
+          one('.curve .retained strong').textContent,initial,yAxisClear,document.documentElement.scrollWidth].join('|')
+        """)
+    #expect(content as? String == "1|2|0|2|1|50%|20%|73.10%|7|3.1%,3.1%,93.8%|true|301")
+    let encoded = String(decoding: try JSONEncoder().encode(source), as: UTF8.self)
+    let changed = try await web.evaluateJavaScript(#"""
+        const source = \#(encoded)
+        const slider = one('.sampling input')
+        one('.sampling button').click()
+        slider.value = '25'
+        slider.dispatchEvent(new Event('input'))
+        slider.dispatchEvent(new Event('change',{bubbles:true}))
+        one('input[type=checkbox]').click()
+        render(source + '\n\n~~~visual\n{"type":"bars",', [0], false, true)
+        const pending = answer.lastElementChild.textContent
+        render(source + '\n\n~~~visual\n{"type":"bars",\n~~~', [0], true)
+        ;[stats(),slider===one('.sampling input'),pending,one('pre code').textContent.trim()].join('|')
+        """#)
+    #expect(changed as? String == #"6.3%,56.3%,37.5%|true|正在绘制图表…|{"type":"bars","#)
+    #expect(checked == [0])
+}
+
+@MainActor @Test func readingCardsSwitchConditionsAndKeepNotesSeparate() async throws {
+    let source = """
+    实验条件见 [P2 第 2 页]，无效引用 [P1 第 7 页]。
+
+    ~~~visual
+    {"type":"paired","labels":["甲","乙"],"unit":"%","groups":[{"label":"任务一","items":[["实验",50,66.07]]},{"label":"任务二","items":[["实验",75,60.71]],"note":"条件改变"}]}
+    ~~~
+
+    ~~~visual
+    {"type":"distribution","items":[["A",3],["B",1]]}
+    ~~~
+
+    ~~~visual
+    {"type":"scenarios","views":[{"label":"原序","items":["A","B"]},{"label":"交换","items":["B","A"],"results":[["首位","B"]]}]}
+    ~~~
+
+    ~~~visual
+    {"type":"atLeastOne","p":20,"n":10}
+    ~~~
+
+    ~~~note
+    **原笔记**
+    ~~~
+
+    ~~~visual
+    {"type":"quiz","items":[["原因","**独立**采样"]]}
+    ~~~
+
+    **读懂检查（0/1）**
+
+    - [ ] 核对
+    """
+    var clicked = [Int](), draft = "", checked = [Int]()
+    let view = AnswerView(text: source, height: .constant(24), failed: .constant(false),
+                          note: "**修订**", pages: [1, 2], onNote: { draft = $0 },
+                          onPage: { clicked = [$0, $1] }, onCheck: { checked = $0 })
+    let co = view.makeCoordinator()
+    let web = view.makeDocument(co)
+    defer { AnswerView.dismantleNSView(web, coordinator: co) }
+    web.setFrameSize(NSSize(width: 301, height: 24))
+    for _ in 0..<150 where co.sizes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    let result = try await web.evaluateJavaScript("""
+        const q = sel=>answer.querySelector(sel)
+        const delta=q('.delta').textContent, success=()=>q('.atLeastOne .stats div:last-child strong').textContent
+        const initial=success()
+        q('.paired .choices button:last-child').click()
+        q('.paired .figure-actions summary').click()
+        q('.paired .figure-actions button').click()
+        const changed=q('.figure-data td:last-child').textContent
+        q('.paired .figure-actions summary').click()
+        q('.paired .figure-actions button').click()
+        q('.scenarios .choices button:last-child').click()
+        const trials=q('.atLeastOne input:last-of-type')
+        trials.value=11
+        trials.dispatchEvent(new Event('input'))
+        q('.quiz summary').click()
+        q('.paper-note button:last-child').click()
+        q('.citation').click()
+        q('input[type=checkbox]').click()
+        ;[delta,changed,q('.pairs .muted-text').textContent,q('.proportions span').textContent,
+          q('.outcome strong').textContent,initial,success(),q('.quiz details').open,q('.solution strong').textContent,
+          q('.task-list').dataset.progress,q('.task-list').previousElementSibling.textContent,
+          answer.querySelectorAll('.citation').length,document.documentElement.scrollWidth].join('|')
+        """)
+    #expect(result as? String == "+16.07 个百分点|-14.29 个百分点|条件改变|75%|B|89.26%|91.41%|true|独立|1 / 1 已完成|读懂检查（1/1）|1|301")
+    #expect(clicked == [1, 2] && draft == "**修订**" && checked == [0])
 }
